@@ -1018,6 +1018,20 @@ impl Memory {
         self.focus_mut().set_modal_layer(layer_id);
     }
 
+    /// Replace the top modal layer that the rest of this pass reads.
+    ///
+    /// The limit read by [`Self::is_above_modal_layer`] is the top modal layer of the previous
+    /// pass. When that layer has been closed between passes, call this before any widget of the
+    /// pass is visited, with the modal layer that still covers the window (or `None`), so that
+    /// focus navigation in this pass is not limited by a layer that no longer exists.
+    /// Modal layers registered in this pass with [`Self::set_modal_layer`] still become the limit
+    /// of the next pass as usual.
+    ///
+    /// Tasty patch: not part of upstream egui 0.31.1.
+    pub fn sync_top_modal_layer(&mut self, layer_id: Option<LayerId>) {
+        self.focus_mut().top_modal_layer = layer_id;
+    }
+
     /// Get the top modal layer (from the previous frame).
     pub fn top_modal_layer(&self) -> Option<LayerId> {
         self.focus()?.top_modal_layer()
