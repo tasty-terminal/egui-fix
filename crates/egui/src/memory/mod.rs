@@ -1355,6 +1355,47 @@ impl Areas {
         }
     }
 
+    /// Put `layer` directly above `below` in the layer order, and apply the new order to
+    /// [`Self::compare_order`] (and so to [`Memory::is_above_modal_layer`] and
+    /// [`Memory::allows_interaction`]) right away, instead of at the end of the pass.
+    ///
+    /// Areas that become visible or are pressed are raised to the top at the end of the pass,
+    /// and layers raised together keep their earlier order. A layer meant to stay directly
+    /// above another one can then end up below it, with other layers in between, for one pass.
+    /// Call this before any widget of the pass is visited to put it back for the rest of the
+    /// pass. To keep several layers above `below` in their order, place the first one above
+    /// `below` and each next one above the one placed before it.
+    ///
+    /// Does nothing unless both layers are already in the order and have the same
+    /// [`LayerId::order`]. Layers raised again in this pass still go to the top at the end of the
+    /// pass.
+    ///
+    /// Tasty patch: not part of upstream egui 0.31.1.
+    pub fn place_above(&mut self, layer: LayerId, below: LayerId) {
+        if layer == below || layer.order != below.order {
+            return;
+        }
+        let Some(from) = self.order.iter().position(|l| *l == layer) else {
+            return;
+        };
+        if !self.order.contains(&below) {
+            return;
+        }
+        self.order.remove(from);
+        let to = self
+            .order
+            .iter()
+            .position(|l| *l == below)
+            .map_or(self.order.len(), |i| i + 1);
+        self.order.insert(to, layer);
+        self.order_map = self
+            .order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (*id, i))
+            .collect();
+    }
+
     /// Mark the `child` layer as a sublayer of `parent`.
     ///
     /// Sublayers are moved directly above the parent layer at the end of the frame. This is mainly
@@ -1509,6 +1550,64 @@ fn lost_focus_fires_after_mid_frame_focus_transfer() {
             "A's lost_focus must stop firing once the two-frame window passes",
         );
     }
+}
+
+#[test]
+fn place_above_applies_the_order_in_the_same_pass() {
+    use std::cmp::Ordering;
+    let shell = LayerId::new(Order::Foreground, Id::new("shell"));
+    let window = LayerId::new(Order::Foreground, Id::new("window"));
+    let block = LayerId::new(Order::Foreground, Id::new("block"));
+    let middle = LayerId::new(Order::Middle, Id::new("middle"));
+    let mut areas = Areas::default();
+    for layer in [middle, shell, window, block] {
+        areas.move_to_top(layer);
+    }
+    areas.end_pass();
+    assert_eq!(areas.order(), &[middle, shell, window, block]);
+
+    areas.place_above(shell, block);
+    assert_eq!(areas.order(), &[middle, window, block, shell]);
+    assert_eq!(areas.compare_order(window, block), Ordering::Less);
+    assert_eq!(areas.compare_order(shell, block), Ordering::Greater);
+
+    // Already above: unchanged.
+    areas.place_above(shell, block);
+    assert_eq!(areas.order(), &[middle, window, block, shell]);
+
+    // Different order, missing layer, or the same layer: nothing happens.
+    let unknown = LayerId::new(Order::Foreground, Id::new("unknown"));
+    areas.place_above(middle, block);
+    areas.place_above(unknown, block);
+    areas.place_above(shell, unknown);
+    areas.place_above(shell, shell);
+    assert_eq!(areas.order(), &[middle, window, block, shell]);
+
+    // The end of the pass keeps the new order.
+    areas.end_pass();
+    assert_eq!(areas.order(), &[middle, window, block, shell]);
+}
+
+#[test]
+fn place_above_keeps_a_child_layer_above_its_parent() {
+    use std::cmp::Ordering;
+    let shell = LayerId::new(Order::Foreground, Id::new("shell"));
+    let child = LayerId::new(Order::Foreground, Id::new("child"));
+    let window = LayerId::new(Order::Foreground, Id::new("window"));
+    let block = LayerId::new(Order::Foreground, Id::new("block"));
+    let mut areas = Areas::default();
+    for layer in [shell, child, window, block] {
+        areas.move_to_top(layer);
+    }
+    areas.end_pass();
+    assert_eq!(areas.order(), &[shell, child, window, block]);
+
+    // Place the parent above the block, then the child above the parent.
+    areas.place_above(shell, block);
+    areas.place_above(child, shell);
+    assert_eq!(areas.order(), &[window, block, shell, child]);
+    assert_eq!(areas.compare_order(window, block), Ordering::Less);
+    assert_eq!(areas.compare_order(child, shell), Ordering::Greater);
 }
 
 #[test]
