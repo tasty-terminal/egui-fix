@@ -181,6 +181,14 @@ pub struct FontTweak {
     /// A positive value shifts the text downwards.
     /// A negative value shifts it upwards.
     pub baseline_offset_factor: f32,
+
+    /// Tasty patch: not part of upstream.
+    /// Code point ranges this font does not draw. A lookup in them goes on to the next font of the
+    /// family, as if the font had no glyph there. Not serialized.
+    ///
+    /// Default: empty.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub skip_chars: &'static [std::ops::RangeInclusive<char>],
 }
 
 impl Default for FontTweak {
@@ -190,6 +198,7 @@ impl Default for FontTweak {
             y_offset_factor: 0.0,
             y_offset: 0.0,
             baseline_offset_factor: 0.0,
+            skip_chars: &[],
         }
     }
 }
@@ -623,7 +632,9 @@ impl FontsAndCache {
 /// [`FontFamily::Monospace`] has at the same size, so every glyph of the chain sits on one baseline.
 /// A small label can then change face with the UI language without moving the layout.
 /// That first mono font is also the last resort of this family: a character missing from the whole
-/// chain draws in it, as it did while the label was mono.
+/// chain draws in it, as it did while the label was mono. The last resort does not draw the ranges
+/// the first font of the chain skips ([`FontTweak::skip_chars`]), so a range the chain leaves to a
+/// later font is not drawn by the mono face either.
 pub const MONO_LINE_SANS_FAMILY: &str = "tasty-mono-line-sans";
 
 /// The collection of fonts used by `epaint`.
@@ -717,7 +728,15 @@ impl FontsImpl {
                     for font in &mut fonts {
                         *font = Arc::new(font.with_line_box_of(&mono));
                     }
-                    fonts.push(mono);
+                    // Tasty patch: not part of upstream.
+                    // the last fallback does not draw what the first font of the chain skips.
+                    let last = match fonts.first() {
+                        Some(first) if first.skips_chars() => {
+                            Arc::new(mono.with_skip_chars_of(first))
+                        }
+                        _ => mono,
+                    };
+                    fonts.push(last);
                 }
 
                 Font::new(fonts)
@@ -891,5 +910,198 @@ impl FontImplCache {
                 ))
             })
             .clone()
+    }
+}
+
+/// Tasty patch: not part of upstream.
+/// [`FontTweak::skip_chars`] and the last fallback of [`MONO_LINE_SANS_FAMILY`].
+/// A font's source is told apart by advance: the same face under two names with different scales.
+#[cfg(all(test, feature = "default_fonts"))]
+mod tasty_skip_chars_tests {
+    use std::ops::RangeInclusive;
+
+    use super::*;
+
+    const SIZE: f32 = 20.0;
+    const NOWHERE: char = '\u{10FFFD}';
+    static LATIN: [RangeInclusive<char>; 2] = ['b'..='d', 'e'..='f'];
+    static ONE_C: [RangeInclusive<char>; 1] = ['c'..='c'];
+    static SMILE: [RangeInclusive<char>; 1] = ['\u{1F600}'..='\u{1F600}'];
+
+    fn face(name: &str, scale: f32, skip_chars: &'static [RangeInclusive<char>]) -> FontData {
+        let builtin = FontDefinitions::default();
+        let data = builtin.font_data.get(name).expect("builtin font");
+        FontData::clone(data).tweak(FontTweak {
+            scale,
+            skip_chars,
+            ..Default::default()
+        })
+    }
+
+    fn fonts(defs: &[(&str, FontData)], prop: &[&str], mono: &[&str]) -> Fonts {
+        let mut d = FontDefinitions::empty();
+        for (name, data) in defs {
+            d.font_data
+                .insert((*name).to_owned(), Arc::new(data.clone()));
+        }
+        d.families.insert(
+            FontFamily::Proportional,
+            prop.iter().map(|s| (*s).to_owned()).collect(),
+        );
+        d.families.insert(
+            FontFamily::Monospace,
+            mono.iter().map(|s| (*s).to_owned()).collect(),
+        );
+        Fonts::new(1.0, 2048, d)
+    }
+
+    fn width(fonts: &Fonts, family: FontFamily, c: char) -> f32 {
+        fonts.glyph_width(&FontId::new(SIZE, family), c)
+    }
+
+    fn label() -> FontFamily {
+        FontFamily::Name(MONO_LINE_SANS_FAMILY.into())
+    }
+
+    /// Front and back are Hack at two scales: a skipped character draws at the back scale.
+    #[test]
+    fn a_skipped_character_goes_on_to_the_next_font() {
+        let f = fonts(
+            &[
+                ("front", face("Hack", 1.0, &LATIN)),
+                ("back", face("Hack", 0.5, &[])),
+            ],
+            &["front", "back"],
+            &["back"],
+        );
+        let plain = fonts(&[("front", face("Hack", 1.0, &[]))], &["front"], &["front"]);
+        let p = FontFamily::Proportional;
+        let back = width(&plain, p.clone(), 'c') * 0.5;
+        for c in ['a', 'g'] {
+            assert_eq!(width(&f, p.clone(), c), width(&plain, p.clone(), c), "{c}");
+        }
+        // Start, middle and end of a range, and the start of the range right after it.
+        for c in ['b', 'c', 'd', 'e', 'f'] {
+            assert!((width(&f, p.clone(), c) - back).abs() < 1.0, "{c}");
+            assert!(width(&f, p.clone(), c) < width(&plain, p.clone(), c), "{c}");
+        }
+    }
+
+    /// Outside the basic multilingual plane, with an emoji face at two scales.
+    #[test]
+    fn a_range_outside_the_bmp_is_skipped() {
+        let f = fonts(
+            &[
+                ("front", face("NotoEmoji-Regular", 1.0, &SMILE)),
+                ("back", face("NotoEmoji-Regular", 0.5, &[])),
+            ],
+            &["front", "back"],
+            &["back"],
+        );
+        let plain = fonts(
+            &[("front", face("NotoEmoji-Regular", 1.0, &[]))],
+            &["front"],
+            &["front"],
+        );
+        let p = FontFamily::Proportional;
+        assert!(width(&f, p.clone(), '\u{1F600}') < width(&plain, p.clone(), '\u{1F600}'));
+        assert_eq!(
+            width(&f, p.clone(), '\u{1F601}'),
+            width(&plain, p, '\u{1F601}')
+        );
+    }
+
+    /// When every font skips or lacks a character, it is the replacement glyph.
+    #[test]
+    fn a_character_every_font_skips_is_the_replacement() {
+        let f = fonts(
+            &[
+                ("front", face("Hack", 1.0, &ONE_C)),
+                ("back", face("Hack", 0.5, &ONE_C)),
+            ],
+            &["front", "back"],
+            &["back"],
+        );
+        let p = FontFamily::Proportional;
+        assert_eq!(width(&f, p.clone(), 'c'), width(&f, p.clone(), NOWHERE));
+        assert!(!f.has_glyph(&FontId::new(SIZE, p.clone()), 'c'));
+        let mut lock = f.lock();
+        let chars = lock.fonts.font(&FontId::new(SIZE, p)).characters();
+        assert!(!chars.contains_key(&'c'));
+        assert!(chars.contains_key(&'a'));
+    }
+
+    /// The mono-line family keeps the chain's ranges on its line box copies and on its last
+    /// fallback, while the Monospace family still draws the character.
+    #[test]
+    fn the_mono_line_last_fallback_skips_what_the_first_font_skips() {
+        let f = fonts(
+            &[
+                ("ui", face("Ubuntu-Light", 1.0, &ONE_C)),
+                ("mono", face("Hack", 0.5, &[])),
+            ],
+            &["ui"],
+            &["mono"],
+        );
+        let m = FontFamily::Monospace;
+        let has = |fonts: &Fonts, fam: FontFamily| fonts.has_glyph(&FontId::new(SIZE, fam), 'c');
+        // Monospace first, then the label: the label does not reuse the mono lookup. No face of
+        // the label draws 'c', so it is the replacement glyph.
+        assert!(has(&f, m.clone()));
+        let mono_c = width(&f, m.clone(), 'c');
+        assert!(!has(&f, label()));
+        assert_eq!(width(&f, m.clone(), 'c'), mono_c);
+        // A character the chain draws keeps the chain's face; one it lacks falls to mono.
+        assert_eq!(
+            width(&f, label(), 'a'),
+            width(&f, FontFamily::Proportional, 'a')
+        );
+        assert_eq!(
+            width(&f, label(), '\u{2502}'),
+            width(&f, m.clone(), '\u{2502}')
+        );
+        // Line box: the label row is the mono row.
+        let row = |fam: FontFamily| f.row_height(&FontId::new(SIZE, fam));
+        assert_eq!(row(label()), row(m));
+
+        // Label first in a fresh atlas, then Monospace.
+        let g = fonts(
+            &[
+                ("ui", face("Ubuntu-Light", 1.0, &ONE_C)),
+                ("mono", face("Hack", 0.5, &[])),
+            ],
+            &["ui"],
+            &["mono"],
+        );
+        assert!(!has(&g, label()));
+        assert!(has(&g, FontFamily::Monospace));
+        assert_eq!(width(&g, FontFamily::Monospace, 'c'), mono_c);
+    }
+
+    /// Without ranges on the first font, the last fallback draws as before.
+    #[test]
+    fn the_mono_line_last_fallback_is_unchanged_without_ranges() {
+        let f = fonts(
+            &[
+                ("ui", face("Ubuntu-Light", 1.0, &[])),
+                ("mono", face("Hack", 0.5, &[])),
+            ],
+            &["ui"],
+            &["mono"],
+        );
+        assert_eq!(
+            width(&f, label(), '\u{2502}'),
+            width(&f, FontFamily::Monospace, '\u{2502}')
+        );
+    }
+
+    /// An empty proportional chain: the mono font is the whole family and nothing panics.
+    #[test]
+    fn the_mono_line_family_works_with_an_empty_proportional_chain() {
+        let f = fonts(&[("mono", face("Hack", 0.5, &[]))], &[], &["mono"]);
+        assert_eq!(
+            width(&f, label(), 'a'),
+            width(&f, FontFamily::Monospace, 'a')
+        );
     }
 }

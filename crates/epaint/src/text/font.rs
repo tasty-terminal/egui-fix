@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use emath::{vec2, GuiRounding, Vec2};
@@ -78,6 +79,11 @@ pub struct FontImpl {
 
     ascent: f32,
     pixels_per_point: f32,
+
+    /// Tasty patch: not part of upstream.
+    /// Code point ranges this font does not draw ([`FontTweak::skip_chars`] and inherited ranges).
+    skip_chars: Vec<&'static [RangeInclusive<char>]>,
+
     glyph_info_cache: RwLock<ahash::HashMap<char, GlyphInfo>>, // TODO(emilk): standard Mutex
     atlas: Arc<Mutex<TextureAtlas>>,
 }
@@ -128,6 +134,13 @@ impl FontImpl {
             y_offset_in_points,
             ascent: ascent + baseline_offset,
             pixels_per_point,
+            // Tasty patch: not part of upstream.
+            // the ranges of the tweak, kept so that lookups in them go on to the next font.
+            skip_chars: if tweak.skip_chars.is_empty() {
+                Vec::new()
+            } else {
+                vec![tweak.skip_chars]
+            },
             glyph_info_cache: Default::default(),
             atlas,
         }
@@ -145,6 +158,33 @@ impl FontImpl {
             y_offset_in_points: self.y_offset_in_points,
             ascent: other.ascent,
             pixels_per_point: self.pixels_per_point,
+            skip_chars: self.skip_chars.clone(),
+            glyph_info_cache: Default::default(),
+            atlas: self.atlas.clone(),
+        }
+    }
+
+    /// Tasty patch: not part of upstream.
+    /// whether this font has ranges it does not draw.
+    pub(crate) fn skips_chars(&self) -> bool {
+        !self.skip_chars.is_empty()
+    }
+
+    /// Tasty patch: not part of upstream.
+    /// the same face, raster and line box, that also does not draw the ranges `other` does not draw.
+    /// It has its own glyph cache, so lookups through `self` are not affected.
+    pub(crate) fn with_skip_chars_of(&self, other: &Self) -> Self {
+        let mut skip_chars = self.skip_chars.clone();
+        skip_chars.extend(other.skip_chars.iter().copied());
+        Self {
+            name: self.name.clone(),
+            ab_glyph_font: self.ab_glyph_font.clone(),
+            scale_in_pixels: self.scale_in_pixels,
+            height_in_points: self.height_in_points,
+            y_offset_in_points: self.y_offset_in_points,
+            ascent: self.ascent,
+            pixels_per_point: self.pixels_per_point,
+            skip_chars,
             glyph_info_cache: Default::default(),
             atlas: self.atlas.clone(),
         }
@@ -155,6 +195,16 @@ impl FontImpl {
     /// See also [`invisible_char`].
     fn ignore_character(&self, chr: char) -> bool {
         use crate::text::FontDefinitions;
+
+        // Tasty patch: not part of upstream.
+        // ranges this font does not draw, for any font name.
+        if self
+            .skip_chars
+            .iter()
+            .any(|ranges| ranges.iter().any(|range| range.contains(&chr)))
+        {
+            return true;
+        }
 
         if !FontDefinitions::builtin_font_names().contains(&self.name.as_str()) {
             return false;

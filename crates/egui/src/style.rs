@@ -2567,11 +2567,14 @@ impl Widget for &mut FontTweak {
         let mut response = Grid::new("font_tweak")
             .num_columns(2)
             .show(ui, |ui| {
+                // Tasty patch: not part of upstream.
+                // `FontTweak::skip_chars` has no editor here.
                 let FontTweak {
                     scale,
                     y_offset_factor,
                     y_offset,
                     baseline_offset_factor,
+                    ..
                 } = self;
 
                 ui.label("Scale");
