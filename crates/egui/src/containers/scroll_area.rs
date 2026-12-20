@@ -143,6 +143,17 @@ impl State {
         self.offset - self.clamped_offset()
     }
 
+    /// Move the scroll area to this offset the next time it is shown.
+    ///
+    /// Positive means scrolled down/right. Ends any ongoing scroll animation and
+    /// kinetic scrolling, so they don't move the content away from the offset.
+    /// Call [`Self::store`] afterwards.
+    pub fn set_offset(&mut self, offset: Vec2) {
+        self.offset = offset;
+        self.offset_target = Default::default();
+        self.vel = Vec2::ZERO;
+    }
+
     #[deprecated = "Use `clamped_offset()` or `unclamped_offset()`"]
     pub fn offset(&self) -> Vec2 {
         self.clamped_offset()
@@ -1795,5 +1806,35 @@ mod tests {
         };
         assert_eq!(state.clamped_offset(), Vec2::new(0.0, 100.0));
         assert_eq!(state.overscroll(), Vec2::new(-10.0, 50.0));
+    }
+
+    #[test]
+    fn set_offset_is_where_the_area_shows_next() {
+        let ctx = Context::default();
+        let mut id = None;
+        let mut show = || {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let output = ScrollArea::vertical().max_height(100.0).show(ui, |ui| {
+                    ui.allocate_space(Vec2::new(50.0, 1000.0));
+                });
+                id = Some((output.id, output.state.unclamped_offset()));
+            });
+            output.textures_delta.clear();
+            id.unwrap()
+        };
+        let (id, start) = show();
+        assert_eq!(start, Vec2::ZERO);
+
+        let mut state = State::load(&ctx, id).unwrap();
+        state.vel = Vec2::new(0.0, 500.0);
+        state.offset_target[1] = Some(ScrollingToTarget {
+            animation_time_span: (0.0, 1.0),
+            target_offset: 900.0,
+        });
+        state.set_offset(Vec2::new(0.0, 250.0));
+        state.store(&ctx, id);
+        for _ in 0..5 {
+            assert_eq!(show().1, Vec2::new(0.0, 250.0));
+        }
     }
 }
