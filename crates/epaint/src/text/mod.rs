@@ -69,6 +69,18 @@ pub struct TextOptions {
     ///
     /// Default: `true`.
     pub subpixel_binning: bool,
+
+    /// Tasty patch: not part of upstream.
+    /// Place glyphs the way epaint 0.31 did:
+    /// * the pen is rounded to a whole pixel after every glyph, and a row ends at the right edge
+    ///   of its last glyph,
+    /// * the font is scaled so that its height (ascent + descent) is a whole number of pixels,
+    /// * no kerning, ligatures, or contextual alternates,
+    /// * [`TextFormat::extra_letter_spacing`] is not added at the start of a section.
+    ///
+    /// Default: `false`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub legacy_layout: bool,
 }
 
 impl Default for TextOptions {
@@ -78,6 +90,7 @@ impl Default for TextOptions {
             color_transfer_function: crate::FontColorTransferFunction::default(),
             font_hinting: true,
             subpixel_binning: true,
+            legacy_layout: false,
         }
     }
 }

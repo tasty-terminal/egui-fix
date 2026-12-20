@@ -1271,3 +1271,91 @@ mod tasty_patch_tests {
         }
     }
 }
+
+/// Tasty patch: not part of upstream.
+/// [`TextOptions::legacy_layout`]. The expected numbers were read from epaint 0.31.1.
+#[cfg(all(test, feature = "default_fonts"))]
+mod tasty_legacy_layout_tests {
+    use super::*;
+    use crate::{Color32, text::TextFormat};
+
+    fn fonts(legacy_layout: bool) -> Fonts {
+        let options = TextOptions {
+            font_hinting: false,
+            subpixel_binning: false,
+            legacy_layout,
+            ..Default::default()
+        };
+        Fonts::new(options, FontDefinitions::default())
+    }
+
+    fn lay(fonts: &mut Fonts, ppp: f32, size: f32, text: &str, spacing: f32) -> Arc<Galley> {
+        let format = TextFormat {
+            font_id: FontId::proportional(size),
+            extra_letter_spacing: spacing,
+            color: Color32::WHITE,
+            ..Default::default()
+        };
+        fonts
+            .with_pixels_per_point(ppp)
+            .layout_job(LayoutJob::single_section(text.to_owned(), format))
+    }
+
+    fn xs(galley: &Galley) -> Vec<f32> {
+        galley.rows[0].glyphs.iter().map(|g| g.pos.x).collect()
+    }
+
+    /// The pen is on a whole pixel after every glyph, and the row ends at the last glyph.
+    #[test]
+    fn the_pen_moves_by_whole_pixels() {
+        let galley = lay(&mut fonts(true), 1.0, 9.0, "Hello, World", 0.0);
+        assert_eq!(
+            xs(&galley),
+            [
+                0.0, 6.0, 11.0, 13.0, 15.0, 20.0, 22.0, 24.0, 32.0, 37.0, 40.0, 42.0
+            ]
+        );
+        assert_eq!(galley.size().x, 47.1875);
+        let upstream = lay(&mut fonts(false), 1.0, 9.0, "Hello, World", 0.0);
+        assert_ne!(xs(&upstream), xs(&galley));
+    }
+
+    /// "AV" keeps the advance of "A", and "fi" stays two glyphs.
+    #[test]
+    fn there_is_no_kerning_and_no_ligature() {
+        let mut legacy = fonts(true);
+        let width = |fonts: &mut Fonts, text: &str| {
+            let galley = lay(fonts, 1.0, 12.0, text, 0.0);
+            let glyphs = &galley.rows[0].glyphs;
+            (glyphs[0].advance_width, glyphs[1].advance_width)
+        };
+        let alone = lay(&mut legacy, 1.0, 12.0, "A", 0.0).rows[0].glyphs[0].advance_width;
+        assert_eq!(width(&mut legacy, "AV").0, alone);
+        assert!(0.0 < width(&mut legacy, "fi").1);
+
+        let mut upstream = fonts(false);
+        let alone = lay(&mut upstream, 1.0, 12.0, "A", 0.0).rows[0].glyphs[0].advance_width;
+        assert!(width(&mut upstream, "AV").0 < alone);
+        assert_eq!(width(&mut upstream, "fi").1, 0.0);
+    }
+
+    /// The letter spacing moves the glyph by a fraction, which only the drawing rounds.
+    #[test]
+    fn letter_spacing_is_kept_in_the_glyph_position() {
+        let galley = lay(&mut fonts(true), 1.0, 9.0, "Hel", 0.6);
+        for (x, expected) in xs(&galley).into_iter().zip([0.0, 6.6, 11.6]) {
+            assert!((x - expected).abs() < 1e-4, "{x} {expected}");
+        }
+    }
+
+    /// Switching the option lays out again at run time.
+    #[test]
+    fn the_option_applies_to_existing_fonts() {
+        let mut fonts = fonts(false);
+        let before = xs(&lay(&mut fonts, 1.0, 9.0, "Hello", 0.0));
+        let mut options = *fonts.options();
+        options.legacy_layout = true;
+        fonts.begin_pass(options, Default::default());
+        assert_ne!(xs(&lay(&mut fonts, 1.0, 9.0, "Hello", 0.0)), before);
+    }
+}

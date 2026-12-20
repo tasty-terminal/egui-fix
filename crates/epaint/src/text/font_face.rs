@@ -360,6 +360,10 @@ pub struct FontFace {
     tweak: FontTweak,
     subpixel_binning: bool,
 
+    /// Tasty patch: not part of upstream.
+    /// See [`TextOptions::legacy_layout`].
+    legacy_layout: bool,
+
     /// Cached `harfrust` shaper data (parsed GSUB/GPOS tables).
     /// `ShaperData` is `Copy` — lives outside the `self_cell`.
     shaper_data: harfrust::ShaperData,
@@ -447,6 +451,7 @@ impl FontFace {
             font,
             tweak,
             subpixel_binning,
+            legacy_layout: options.legacy_layout,
             shaper_data,
             glyph_id_cache: Default::default(),
             advance_width_cache: Default::default(),
@@ -461,8 +466,10 @@ impl FontFace {
             font,
             tweak,
             subpixel_binning,
+            legacy_layout,
             ..
         } = self;
+        *legacy_layout = options.legacy_layout;
         *subpixel_binning = tweak.subpixel_binning.unwrap_or(options.subpixel_binning);
         let hinting_enabled = tweak.hinting.unwrap_or(options.font_hinting);
         font.with_dependent_mut(|_, font_data| {
@@ -641,18 +648,40 @@ impl FontFace {
         font_size: f32,
         coords: &VariationCoords,
     ) -> StyledMetrics {
-        let pt_scale_factor = self.font.px_scale_factor(font_size * self.tweak.scale);
+        // Tasty patch: not part of upstream.
+        // epaint 0.31 took the row metrics from the size without `FontTweak::scale`.
+        let metrics_scale = if self.legacy_layout {
+            1.0
+        } else {
+            self.tweak.scale
+        };
+        let pt_scale_factor = self.font.px_scale_factor(font_size * metrics_scale);
         let font_data = self.font.borrow_dependent();
         let ascent = (font_data.metrics.ascent * pt_scale_factor).round_ui();
         let descent = (font_data.metrics.descent * pt_scale_factor).round_ui();
         let line_gap = (font_data.metrics.leading * pt_scale_factor).round_ui();
 
-        let scale = font_size * self.tweak.scale * pixels_per_point;
-        let px_scale_factor = self.font.px_scale_factor(scale);
+        let mut scale = font_size * self.tweak.scale * pixels_per_point;
+        let mut px_scale_factor = self.font.px_scale_factor(scale);
+        let mut relative_y_offset = font_size * self.tweak.scale * self.tweak.y_offset_factor;
 
-        let y_offset_in_points = ((font_size * self.tweak.scale * self.tweak.y_offset_factor)
-            + self.tweak.y_offset)
-            .round_ui();
+        // Tasty patch: not part of upstream.
+        let unscaled_height = font_data.metrics.ascent - font_data.metrics.descent;
+        if self.legacy_layout && 0.0 < unscaled_height {
+            let em_per_unit = self.font.px_scale_factor(1.0);
+            let height_px = (scale * em_per_unit * unscaled_height).round().max(1.0);
+            // Divide before multiplying with an advance, as 0.31 did: an advance of exactly
+            // half a pixel has to round the same way.
+            px_scale_factor = height_px / unscaled_height;
+            scale = px_scale_factor / em_per_unit;
+            relative_y_offset *= em_per_unit * unscaled_height;
+        }
+        let mut y_offset_in_points = (relative_y_offset + self.tweak.y_offset).round_ui();
+        if self.legacy_layout {
+            // Center a font that `FontTweak::scale` made smaller, then snap it to a pixel.
+            y_offset_in_points -= (1.0 - self.tweak.scale) * 0.5 * (ascent + descent);
+            y_offset_in_points = (y_offset_in_points * pixels_per_point).round() / pixels_per_point;
+        }
 
         let axes = font_data.skrifa.axes();
         // Override the default coordinates with ones specified via FontTweak, then the ones specified directly via the
@@ -675,6 +704,11 @@ impl FontFace {
 
     pub(crate) fn skrifa_font_ref(&self) -> &skrifa::FontRef<'_> {
         &self.font.borrow_dependent().skrifa
+    }
+
+    /// Tasty patch: not part of upstream.
+    pub(crate) fn legacy_layout(&self) -> bool {
+        self.legacy_layout
     }
 
     pub(crate) fn tweak(&self) -> &FontTweak {

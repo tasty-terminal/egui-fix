@@ -81,6 +81,15 @@ impl Paragraph {
             empty_paragraph_height: 0.0,
         }
     }
+
+    /// Tasty patch: not part of upstream.
+    /// the width of all glyphs, in points.
+    fn width(&self, pixels_per_point: f32, legacy_layout: bool) -> f32 {
+        match self.glyphs.last() {
+            Some(last) if legacy_layout => last.max_x(),
+            _ => self.cursor_x_px / pixels_per_point,
+        }
+    }
 }
 
 /// Layout text into a [`Galley`].
@@ -127,11 +136,18 @@ pub(crate) fn layout(fonts: &mut FontsImpl, pixels_per_point: f32, job: Arc<Layo
     }
 
     let point_scale = PointScale::new(pixels_per_point);
+    let legacy_layout = fonts.options().legacy_layout;
 
-    let intrinsic_size = calculate_intrinsic_size(point_scale, &job, &paragraphs);
+    let intrinsic_size = calculate_intrinsic_size(point_scale, &job, &paragraphs, legacy_layout);
 
     let mut elided = false;
-    let mut rows = rows_from_paragraphs(paragraphs, &job, pixels_per_point, &mut elided);
+    let mut rows = rows_from_paragraphs(
+        paragraphs,
+        &job,
+        pixels_per_point,
+        legacy_layout,
+        &mut elided,
+    );
     if elided && let Some(last_placed) = rows.last_mut() {
         let last_row = Arc::make_mut(&mut last_placed.row);
         replace_last_glyph_with_overflow_character(fonts, pixels_per_point, &job, last_row);
@@ -174,13 +190,36 @@ struct ShapingContext {
     font_metrics: StyledMetrics,
     is_first_glyph_in_section: bool,
     prev_cluster: Option<u32>,
+
+    /// Tasty patch: not part of upstream.
+    legacy_layout: bool,
 }
 
 impl ShapingContext {
+    /// Tasty patch: not part of upstream.
+    /// move the pen past a glyph.
+    fn advance(&self, paragraph: &mut Paragraph, advance_width_px: f32) {
+        paragraph.cursor_x_px += advance_width_px;
+        if self.legacy_layout {
+            paragraph.cursor_x_px = paragraph.cursor_x_px.round();
+        }
+    }
+
+    /// Tasty patch: not part of upstream.
+    /// where a glyph starts, in points, given the pen and the whole pixel it is drawn at.
+    fn glyph_x(&self, pen_x_px: f32, physical_x: i32) -> f32 {
+        if self.legacy_layout {
+            // `tessellate_glyphs` rounds it.
+            pen_x_px / self.pixels_per_point
+        } else {
+            physical_x as f32 / self.pixels_per_point
+        }
+    }
+
     fn glyph(
         &self,
         chr: char,
-        physical_x: i32,
+        x: f32,
         advance_width_px: f32,
         face_metrics: &StyledMetrics,
         alloc: GlyphAllocation,
@@ -190,7 +229,7 @@ impl ShapingContext {
         } = alloc;
         Glyph {
             chr,
-            pos: pos2(physical_x as f32 / self.pixels_per_point, f32::NAN),
+            pos: pos2(x, f32::NAN),
             advance_width: advance_width_px / self.pixels_per_point,
             line_height: self.line_height,
             font_face_height: face_metrics.row_height,
@@ -359,9 +398,10 @@ fn layout_shaped_run(
                 advance_width_px =
                     limit_oversized_advance(advance_width_px, &allocation, &fallback_metrics);
 
-                paragraph.cursor_x_px += advance_width_px;
+                let x = ctx.glyph_x(paragraph.cursor_x_px, x_px);
+                ctx.advance(paragraph, advance_width_px);
 
-                ctx.glyph(chr, x_px, advance_width_px, &fallback_metrics, allocation)
+                ctx.glyph(chr, x, advance_width_px, &fallback_metrics, allocation)
             }
         } else {
             let OutlineGlyph {
@@ -384,9 +424,10 @@ fn layout_shaped_run(
             advance_width_px =
                 limit_oversized_advance(advance_width_px, &glyph_alloc, face_metrics);
 
-            paragraph.cursor_x_px += advance_width_px;
+            let x = ctx.glyph_x(paragraph.cursor_x_px + x_offset_px, x_px);
+            ctx.advance(paragraph, advance_width_px);
 
-            ctx.glyph(chr, x_px, advance_width_px, face_metrics, glyph_alloc)
+            ctx.glyph(chr, x, advance_width_px, face_metrics, glyph_alloc)
         };
         paragraph.glyphs.push(glyph);
         cluster_glyph_count += 1;
@@ -454,15 +495,9 @@ fn raster_glyph(
     raster: &RasterGlyphAllocation,
     face_metrics: &StyledMetrics,
 ) -> Glyph {
-    let physical_x = paragraph.cursor_x_px.round() as i32;
-    paragraph.cursor_x_px += raster.advance_px;
-    ctx.glyph(
-        chr,
-        physical_x,
-        raster.advance_px,
-        face_metrics,
-        raster.allocation,
-    )
+    let x = ctx.glyph_x(paragraph.cursor_x_px, paragraph.cursor_x_px.round() as i32);
+    ctx.advance(paragraph, raster.advance_px);
+    ctx.glyph(chr, x, raster.advance_px, face_metrics, raster.allocation)
 }
 
 /// Emit the glyphs of a run that a [`GlyphRasterizer`](crate::text::GlyphRasterizer) rendered,
@@ -519,16 +554,12 @@ fn emit_continuation_glyphs(
         return;
     }
 
-    let physical_x = paragraph.cursor_x_px.round() as i32;
+    let x = ctx.glyph_x(paragraph.cursor_x_px, paragraph.cursor_x_px.round() as i32);
 
     for chr in cluster_text.chars().skip(cluster_glyph_count) {
-        paragraph.glyphs.push(ctx.glyph(
-            chr,
-            physical_x,
-            0.0,
-            face_metrics,
-            GlyphAllocation::default(),
-        ));
+        paragraph
+            .glyphs
+            .push(ctx.glyph(chr, x, 0.0, face_metrics, GlyphAllocation::default()));
     }
 }
 
@@ -565,6 +596,7 @@ fn layout_section(
     paragraph.cursor_x_px += leading_space * pixels_per_point;
 
     let section_text = &job.text[byte_range.as_usize()];
+    let legacy_layout = fonts.options().legacy_layout;
     let mut ctx = ShapingContext {
         family,
         pixels_per_point,
@@ -573,8 +605,9 @@ fn layout_section(
         extra_letter_spacing,
         section_index,
         font_metrics,
-        is_first_glyph_in_section: paragraph.glyphs.is_empty(),
+        is_first_glyph_in_section: paragraph.glyphs.is_empty() || legacy_layout,
         prev_cluster: None,
+        legacy_layout,
     };
     let mut runs = Vec::new();
 
@@ -681,6 +714,7 @@ fn calculate_intrinsic_size(
     point_scale: PointScale,
     job: &LayoutJob,
     paragraphs: &[Paragraph],
+    legacy_layout: bool,
 ) -> Vec2 {
     let mut intrinsic_size = Vec2::ZERO;
     for (idx, paragraph) in paragraphs.iter().enumerate() {
@@ -689,7 +723,7 @@ fn calculate_intrinsic_size(
         // the exact subpixel advance. This ensures that when two galleys are
         // placed side-by-side, the gap matches what it would be within a
         // single galley.
-        let width = paragraph.cursor_x_px / point_scale.pixels_per_point;
+        let width = paragraph.width(point_scale.pixels_per_point, legacy_layout);
         intrinsic_size.x = f32::max(intrinsic_size.x, width);
 
         let mut height = paragraph
@@ -711,6 +745,7 @@ fn rows_from_paragraphs(
     paragraphs: Vec<Paragraph>,
     job: &LayoutJob,
     pixels_per_point: f32,
+    legacy_layout: bool,
     elided: &mut bool,
 ) -> Vec<PlacedRow> {
     let num_paragraphs = paragraphs.len();
@@ -740,7 +775,7 @@ fn rows_from_paragraphs(
             // Use precise cursor position for width instead of pixel-snapped
             // `last_glyph.max_x()`, so that side-by-side galleys have the same
             // spacing as characters within a single galley.
-            let paragraph_width = paragraph.cursor_x_px / pixels_per_point;
+            let paragraph_width = paragraph.width(pixels_per_point, legacy_layout);
             if paragraph_width <= job.effective_wrap_width() {
                 // Early-out optimization: the whole paragraph fits on one row.
                 rows.push(PlacedRow {
@@ -896,6 +931,8 @@ fn replace_last_glyph_with_overflow_character(
         .last()
         .map(|g| g.section_index)
         .unwrap_or(row.section_index_at_start);
+    let legacy_layout = fonts.options().legacy_layout;
+    let mut replaces_a_glyph = false;
     loop {
         let section = &job.sections[section_index as usize];
         let extra_letter_spacing = section.format.extra_letter_spacing;
@@ -937,7 +974,13 @@ fn replace_last_glyph_with_overflow_character(
         };
 
         let overflow_glyph_x = if let Some(prev_glyph) = row.glyphs.last() {
-            prev_glyph.max_x() + extra_letter_spacing
+            let mut x = prev_glyph.max_x();
+            // Tasty patch: not part of upstream.
+            if legacy_layout && replaces_a_glyph {
+                // It takes the place of the glyph that did not fit.
+                x = PointScale::new(pixels_per_point).round_to_pixel(x);
+            }
+            x + extra_letter_spacing
         } else {
             0.0 // TODO(emilk): heed paragraph leading_space 😬
         };
@@ -979,7 +1022,14 @@ fn replace_last_glyph_with_overflow_character(
 
             row.glyphs.push(Glyph {
                 chr: overflow_character,
-                pos: pos2(x_px as f32 / pixels_per_point, f32::NAN),
+                pos: pos2(
+                    if legacy_layout {
+                        overflow_glyph_x
+                    } else {
+                        x_px as f32 / pixels_per_point
+                    },
+                    f32::NAN,
+                ),
                 advance_width: advance_width_px / pixels_per_point,
                 line_height,
                 font_face_height: font_face_metrics.row_height,
@@ -996,6 +1046,7 @@ fn replace_last_glyph_with_overflow_character(
 
         // We didn't fit - pop the last glyph and try again.
         if let Some(last_glyph) = row.glyphs.pop() {
+            replaces_a_glyph = true;
             section_index = last_glyph.section_index;
         } else {
             section_index = row.section_index_at_start;
@@ -1633,7 +1684,15 @@ fn shape_text(
     buffer.push_str(text);
     buffer.guess_segment_properties();
 
-    shaper.shape(buffer, harfrust::ShapeOptions::new())
+    // Tasty patch: not part of upstream.
+    let no_features;
+    let mut options = harfrust::ShapeOptions::new();
+    if font_face.legacy_layout() {
+        no_features = [b"kern", b"liga", b"clig", b"calt"]
+            .map(|tag| harfrust::Feature::new(harfrust::Tag::new(tag), 0, ..));
+        options = options.features(&no_features);
+    }
+    shaper.shape(buffer, options)
 }
 
 // ----------------------------------------------------------------------------
