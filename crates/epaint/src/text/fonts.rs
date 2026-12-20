@@ -998,3 +998,276 @@ mod tests {
         assert_eq!(width, 0.0);
     }
 }
+
+/// Tasty patch: not part of upstream.
+/// [`FontTweak::skip_chars`] and the last fallback of [`MONO_LINE_SANS_FAMILY`].
+/// A font's source is told apart by advance: the same face under two names with different scales.
+#[cfg(all(test, feature = "monochrome_emoji_fonts"))]
+mod tasty_patch_tests {
+    use core::ops::RangeInclusive;
+
+    use super::*;
+    use crate::text::{FontData, FontTweak};
+
+    const SIZE: f32 = 20.0;
+    const NOWHERE: char = '\u{10FFFD}';
+    static LATIN: [RangeInclusive<char>; 2] = ['b'..='d', 'e'..='f'];
+    static ONE_C: [RangeInclusive<char>; 1] = ['c'..='c'];
+    static SMILE: [RangeInclusive<char>; 1] = ['\u{1F600}'..='\u{1F600}'];
+
+    fn face(name: &str, scale: f32, skip_chars: &'static [RangeInclusive<char>]) -> FontData {
+        let builtin = FontDefinitions::default();
+        let data = builtin.font_data.get(name).expect("builtin font");
+        FontData::clone(data).tweak(FontTweak {
+            scale,
+            skip_chars,
+            ..Default::default()
+        })
+    }
+
+    fn fonts(defs: &[(&str, FontData)], prop: &[&str], mono: &[&str]) -> Fonts {
+        let mut d = FontDefinitions::empty();
+        for (name, data) in defs {
+            d.font_data
+                .insert((*name).to_owned(), Arc::new(data.clone()));
+        }
+        d.families.insert(
+            FontFamily::Proportional,
+            prop.iter().map(|s| (*s).to_owned()).collect(),
+        );
+        d.families.insert(
+            FontFamily::Monospace,
+            mono.iter().map(|s| (*s).to_owned()).collect(),
+        );
+        Fonts::new(TextOptions::default(), d)
+    }
+
+    /// The advance as laid out. `glyph_width` leaves [`FontTweak::scale`] out.
+    fn width(fonts: &mut Fonts, family: FontFamily, c: char) -> f32 {
+        let font_id = FontId::new(SIZE, family);
+        let mut view = fonts.with_pixels_per_point(1.0);
+        let galley = view.layout_no_wrap(c.to_string(), font_id, Color32::WHITE);
+        galley.rows[0].glyphs[0].advance_width
+    }
+
+    fn label() -> FontFamily {
+        FontFamily::Name(MONO_LINE_SANS_FAMILY.into())
+    }
+
+    /// Front and back are Hack at two scales: a skipped character draws at the back scale.
+    #[test]
+    fn a_skipped_character_goes_on_to_the_next_font() {
+        let mut f = fonts(
+            &[
+                ("front", face("Hack", 1.0, &LATIN)),
+                ("back", face("Hack", 0.5, &[])),
+            ],
+            &["front", "back"],
+            &["back"],
+        );
+        let mut plain = fonts(&[("front", face("Hack", 1.0, &[]))], &["front"], &["front"]);
+        let p = FontFamily::Proportional;
+        let back = width(&mut plain, p.clone(), 'c') * 0.5;
+        for c in ['a', 'g'] {
+            assert_eq!(
+                width(&mut f, p.clone(), c),
+                width(&mut plain, p.clone(), c),
+                "{c}"
+            );
+        }
+        // Start, middle and end of a range, and the start of the range right after it.
+        for c in ['b', 'c', 'd', 'e', 'f'] {
+            assert!((width(&mut f, p.clone(), c) - back).abs() < 1.0, "{c}");
+            assert!(
+                width(&mut f, p.clone(), c) < width(&mut plain, p.clone(), c),
+                "{c}"
+            );
+        }
+    }
+
+    /// Outside the basic multilingual plane, with an emoji face at two scales.
+    #[test]
+    fn a_range_outside_the_bmp_is_skipped() {
+        let mut f = fonts(
+            &[
+                ("front", face("NotoEmoji-Regular", 1.0, &SMILE)),
+                ("back", face("NotoEmoji-Regular", 0.5, &[])),
+            ],
+            &["front", "back"],
+            &["back"],
+        );
+        let mut plain = fonts(
+            &[("front", face("NotoEmoji-Regular", 1.0, &[]))],
+            &["front"],
+            &["front"],
+        );
+        let p = FontFamily::Proportional;
+        assert!(width(&mut f, p.clone(), '\u{1F600}') < width(&mut plain, p.clone(), '\u{1F600}'));
+        assert_eq!(
+            width(&mut f, p.clone(), '\u{1F601}'),
+            width(&mut plain, p, '\u{1F601}')
+        );
+    }
+
+    /// When every font skips or lacks a character, it is the replacement glyph.
+    #[test]
+    fn a_character_every_font_skips_is_the_replacement() {
+        let mut f = fonts(
+            &[
+                ("front", face("Hack", 1.0, &ONE_C)),
+                ("back", face("Hack", 0.5, &ONE_C)),
+            ],
+            &["front", "back"],
+            &["back"],
+        );
+        let p = FontFamily::Proportional;
+        assert_eq!(
+            width(&mut f, p.clone(), 'c'),
+            width(&mut f, p.clone(), NOWHERE)
+        );
+        assert!(!f.has_glyph(&FontId::new(SIZE, p.clone()), 'c'));
+        let mut view = f.with_pixels_per_point(1.0);
+        let chars = view.characters(&p);
+        assert!(!chars.contains_key(&'c'));
+        assert!(chars.contains_key(&'a'));
+    }
+
+    /// The mono-line family keeps the chain's ranges on its line box copies and on its last
+    /// fallback, while the Monospace family still draws the character.
+    #[test]
+    fn the_mono_line_last_fallback_skips_what_the_first_font_skips() {
+        let mut f = fonts(
+            &[
+                ("ui", face("Ubuntu-Light", 1.0, &ONE_C)),
+                ("mono", face("Hack", 0.5, &[])),
+            ],
+            &["ui"],
+            &["mono"],
+        );
+        let m = FontFamily::Monospace;
+        let has =
+            |fonts: &mut Fonts, fam: FontFamily| fonts.has_glyph(&FontId::new(SIZE, fam), 'c');
+        // Monospace first, then the label: the label does not reuse the mono lookup. No face of
+        // the label draws 'c', so it is the replacement glyph.
+        assert!(has(&mut f, m.clone()));
+        let mono_c = width(&mut f, m.clone(), 'c');
+        assert!(!has(&mut f, label()));
+        assert_eq!(width(&mut f, m.clone(), 'c'), mono_c);
+        // A character the chain draws keeps the chain's face; one it lacks falls to mono.
+        assert_eq!(
+            width(&mut f, label(), 'a'),
+            width(&mut f, FontFamily::Proportional, 'a')
+        );
+        assert_eq!(
+            width(&mut f, label(), '\u{2502}'),
+            width(&mut f, m.clone(), '\u{2502}')
+        );
+        // Line box: the label row is the mono row.
+        let mut row = |fam: FontFamily| {
+            f.with_pixels_per_point(1.0)
+                .row_height(&FontId::new(SIZE, fam))
+        };
+        assert_eq!(row(label()), row(m));
+
+        // Label first in a fresh atlas, then Monospace.
+        let mut g = fonts(
+            &[
+                ("ui", face("Ubuntu-Light", 1.0, &ONE_C)),
+                ("mono", face("Hack", 0.5, &[])),
+            ],
+            &["ui"],
+            &["mono"],
+        );
+        assert!(!has(&mut g, label()));
+        assert!(has(&mut g, FontFamily::Monospace));
+        assert_eq!(width(&mut g, FontFamily::Monospace, 'c'), mono_c);
+    }
+
+    /// Without ranges on the first font, the last fallback draws as before.
+    #[test]
+    fn the_mono_line_last_fallback_is_unchanged_without_ranges() {
+        let mut f = fonts(
+            &[
+                ("ui", face("Ubuntu-Light", 1.0, &[])),
+                ("mono", face("Hack", 0.5, &[])),
+            ],
+            &["ui"],
+            &["mono"],
+        );
+        assert_eq!(
+            width(&mut f, label(), '\u{2502}'),
+            width(&mut f, FontFamily::Monospace, '\u{2502}')
+        );
+    }
+
+    /// An empty proportional chain: the mono font is the whole family and nothing panics.
+    #[test]
+    fn the_mono_line_family_works_with_an_empty_proportional_chain() {
+        let mut f = fonts(&[("mono", face("Hack", 0.5, &[]))], &[], &["mono"]);
+        assert_eq!(
+            width(&mut f, label(), 'a'),
+            width(&mut f, FontFamily::Monospace, 'a')
+        );
+    }
+
+    /// Every face of the label family sits on the mono baseline in a row of the mono height,
+    /// and the Proportional family keeps its own row height.
+    #[test]
+    fn the_mono_line_family_has_the_row_and_baseline_of_mono() {
+        let mut f = Fonts::new(TextOptions::default(), FontDefinitions::default());
+        for pixels_per_point in [1.0, 1.5, 2.0] {
+            let mut view = f.with_pixels_per_point(pixels_per_point);
+            for size in [10.0, 11.0, 12.0, 13.0, 20.0] {
+                let mut galley = |family: FontFamily, text: &str| {
+                    view.layout_no_wrap(text.to_owned(), FontId::new(size, family), Color32::WHITE)
+                };
+                let mono = galley(FontFamily::Monospace, "H");
+                let label = galley(label(), "H \u{1F600}\u{2502}\u{10FFFD}");
+                let body = galley(FontFamily::Proportional, "H");
+                assert_eq!(label.rows[0].height(), mono.rows[0].height(), "{size}");
+                let baseline = mono.rows[0].glyphs[0].pos.y;
+                for glyph in &label.rows[0].glyphs {
+                    assert_eq!(glyph.pos.y, baseline, "{size} {:?}", glyph.chr);
+                }
+                assert_eq!(
+                    label.rows[0].glyphs[0].advance_width,
+                    body.rows[0].glyphs[0].advance_width
+                );
+            }
+            let row =
+                |view: &mut FontsView<'_>, family| view.row_height(&FontId::new(SIZE, family));
+            assert_ne!(
+                row(&mut view, FontFamily::Proportional),
+                row(&mut view, FontFamily::Monospace)
+            );
+        }
+    }
+
+    /// A glyph larger than [`MAX_GLYPH_SIZE`] is blank, takes at most one em,
+    /// and is never rendered: both sides are far too large to allocate.
+    #[test]
+    fn an_oversized_glyph_is_blank_and_takes_one_em() {
+        let mut f = Fonts::new(TextOptions::default(), FontDefinitions::default());
+        let mut view = f.with_pixels_per_point(1.0);
+        let font_id = FontId::new(60_000.0, FontFamily::Monospace);
+        let galley = view.layout_no_wrap("MM".to_owned(), font_id.clone(), Color32::WHITE);
+        for glyph in &galley.rows[0].glyphs {
+            assert!(glyph.uv_rect.is_nothing());
+            assert!(glyph.advance_width <= font_id.size);
+        }
+        let small = view.layout_no_wrap("M".to_owned(), FontId::monospace(SIZE), Color32::WHITE);
+        assert!(!small.rows[0].glyphs[0].uv_rect.is_nothing());
+    }
+
+    /// Rows that end exactly at the image height do not grow the image past its width.
+    #[test]
+    fn the_atlas_image_is_never_taller_than_wide() {
+        let mut atlas = TextureAtlas::new([2048, 32], TextOptions::default());
+        for height in [1024, 1024, 341, 1024, 1022, 1024, 1024, 1024, 1020] {
+            let ((x, y), image) = atlas.allocate((2048, height));
+            image[(x + 2047, y + height - 1)] = Color32::WHITE;
+            assert!(atlas.size()[1] <= 2048, "grew to {:?}", atlas.size());
+            drop(atlas.take_delta());
+        }
+    }
+}
