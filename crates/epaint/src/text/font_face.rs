@@ -669,7 +669,8 @@ impl FontFace {
         let unscaled_height = font_data.metrics.ascent - font_data.metrics.descent;
         if self.legacy_layout && 0.0 < unscaled_height {
             let em_per_unit = self.font.px_scale_factor(1.0);
-            let height_px = (scale * em_per_unit * unscaled_height).round().max(1.0);
+            // A height of zero pixels means no width, but the glyph atlas wants a positive scale.
+            let height_px = (scale * em_per_unit * unscaled_height).round().max(1e-3);
             // Divide before multiplying with an advance, as 0.31 did: an advance of exactly
             // half a pixel has to round the same way.
             px_scale_factor = height_px / unscaled_height;

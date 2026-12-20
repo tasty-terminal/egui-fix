@@ -1339,6 +1339,13 @@ mod tasty_legacy_layout_tests {
         assert_eq!(width(&mut upstream, "fi").1, 0.0);
     }
 
+    /// A size that rounds to zero pixels takes no width.
+    #[test]
+    fn a_size_below_half_a_pixel_has_no_width() {
+        let galley = lay(&mut fonts(true), 1.0, 0.01, "00", 0.0);
+        assert!(galley.size().x < 0.01, "{}", galley.size().x);
+    }
+
     /// The letter spacing moves the glyph by a fraction, which only the drawing rounds.
     #[test]
     fn letter_spacing_is_kept_in_the_glyph_position() {
