@@ -47,6 +47,10 @@ pub struct TextEditState {
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) undoer: Arc<Mutex<TextEditUndoer>>,
 
+    /// Tasty patch: the area of the text in the last pass, to place the cursor before the keys.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) last_inner_rect: Option<crate::Rect>,
+
     // Text offset within the widget area.
     // Used for sensing and singleline text clipping.
     #[cfg_attr(feature = "serde", serde(skip))]

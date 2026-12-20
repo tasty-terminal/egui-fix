@@ -629,6 +629,9 @@ impl<'t> TextEdit<'t> {
 
         let mut text_changed = false;
 
+        // Tasty patch: whether the pointer was handled before the keys.
+        let mut pointer_handled = false;
+
         let mut handle_events = |ui: &Ui,
                                  galley: &mut Arc<Galley>,
                                  layouter: LayouterFn<'_>,
@@ -649,6 +652,37 @@ impl<'t> TextEdit<'t> {
                     .cursor
                     .set_char_range(Some(CCursorRange::one(ccursor)));
                 text_changed = true;
+            }
+
+            // Tasty patch: a press moves the cursor and takes the focus before the keys
+            // that arrived in the same pass, so those keys go in at the pressed position.
+            // The interaction is already known here, since it is based on the previous pass.
+            if interactive
+                && let Some(inner_rect) = state.last_inner_rect
+                && let Some(mut response) = ui.ctx().read_response(id)
+            {
+                pointer_handled = true;
+                response.flags -= response::Flags::FAKE_PRIMARY_CLICKED;
+                if let Some(pointer_pos) = response.interact_pointer_pos() {
+                    let cursor_at_pointer = galley.cursor_from_pos(
+                        pointer_pos - inner_rect.min
+                            + state.text_offset
+                            + vec2(galley.rect.left(), 0.0),
+                    );
+                    let is_being_dragged = ui.is_being_dragged(id);
+                    let did_interact = state.cursor.pointer_interaction(
+                        ui,
+                        &response,
+                        cursor_at_pointer,
+                        galley,
+                        is_being_dragged,
+                    );
+                    if did_interact || response.clicked() {
+                        ui.memory_mut(|mem| mem.request_focus(id));
+                        state.cursor_purpose = TextEditCursorPurpose::Selection;
+                        state.last_interaction_time = ui.input(|i| i.time);
+                    }
+                }
             }
 
             if interactive && ui.memory(|mem| mem.has_focus(id)) {
@@ -731,7 +765,11 @@ impl<'t> TextEdit<'t> {
 
                 // Since we can't set a fallback color per atom, we have to override it here.
                 // Sucks, since it means users won't be able to override it.
-                hint_text.map_texts(|t| t.color(hint_text_color));
+                // Tasty patch: a hint text that has its own color keeps it.
+                hint_text.map_texts(|t| match &t {
+                    crate::WidgetText::RichText(text) if text.color_override().is_some() => t,
+                    _ => t.color(hint_text_color),
+                });
 
                 for mut atom in hint_text {
                     if !shrunk && matches!(atom.kind, AtomKind::Text(_)) {
@@ -837,6 +875,7 @@ impl<'t> TextEdit<'t> {
         };
 
         let inner_rect = response.rect(inner_rect_id).unwrap_or(Rect::ZERO);
+        state.last_inner_rect = Some(inner_rect);
 
         // Our atom closure was now called, so the galley should always be available here
         let mut galley = get_galley.expect("Galley should be available here");
@@ -869,15 +908,16 @@ impl<'t> TextEdit<'t> {
             }
 
             let is_being_dragged = ui.is_being_dragged(response.id);
-            let did_interact = state.cursor.pointer_interaction(
-                ui,
-                &response,
-                cursor_at_pointer,
-                &galley,
-                is_being_dragged,
-            );
+            let did_interact = !pointer_handled
+                && state.cursor.pointer_interaction(
+                    ui,
+                    &response,
+                    cursor_at_pointer,
+                    &galley,
+                    is_being_dragged,
+                );
 
-            if did_interact || response.clicked() {
+            if did_interact || (!pointer_handled && response.clicked()) {
                 ui.memory_mut(|mem| mem.request_focus(response.id));
                 state.cursor_purpose = TextEditCursorPurpose::Selection;
 
@@ -1630,5 +1670,96 @@ fn check_for_mutating_key_press(
         }
 
         _ => None,
+    }
+}
+
+/// Tasty patch: not part of upstream.
+#[cfg(test)]
+mod tasty_tests {
+    use super::*;
+    use crate::{CentralPanel, Pos2, RawInput, RichText, Shape};
+
+    struct Frame {
+        rect: Rect,
+        hint_colors: Vec<Color32>,
+    }
+
+    fn frame(ctx: &Context, text: &mut String, hint: RichText, events: Vec<Event>) -> Frame {
+        let mut rect = Rect::NOTHING;
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_pass(raw, |ctx| {
+            ctx.root_ui(|ui| {
+                CentralPanel::default().show(ui, |ui| {
+                    rect = ui
+                        .add(
+                            TextEdit::singleline(text)
+                                .id(Id::unique("field"))
+                                .hint_text(hint.clone()),
+                        )
+                        .rect;
+                });
+            });
+        });
+        output.textures_delta.clear();
+        let hint_colors = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(shape) if shape.galley.text() == hint.text() => Some(
+                    shape
+                        .galley
+                        .job
+                        .sections
+                        .first()
+                        .map_or(shape.fallback_color, |section| section.format.color),
+                ),
+                _ => None,
+            })
+            .collect();
+        Frame { rect, hint_colors }
+    }
+
+    /// A key that arrives in the same pass as the press goes in where the press put the cursor.
+    #[test]
+    fn a_press_moves_the_cursor_before_the_keys_of_the_same_pass() {
+        for focused in [false, true] {
+            let ctx = Context::default();
+            let mut text = "word".to_owned();
+            let rect = frame(&ctx, &mut text, RichText::new(""), vec![]).rect;
+            if focused {
+                ctx.memory_mut(|m| m.request_focus(Id::unique("field")));
+            }
+            let pos = rect.left_center() + vec2(1.0, 0.0);
+            frame(
+                &ctx,
+                &mut text,
+                RichText::new(""),
+                vec![Event::PointerMoved(pos)],
+            );
+            let events = vec![
+                Event::PointerButton {
+                    pos,
+                    button: crate::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::Text("x".to_owned()),
+            ];
+            frame(&ctx, &mut text, RichText::new(""), events);
+            assert_eq!(text, "xword", "focused: {focused}");
+        }
+    }
+
+    /// The color the caller gave the hint text wins over the one of the style.
+    #[test]
+    fn a_hint_text_keeps_its_own_color() {
+        let ctx = Context::default();
+        let hint = RichText::new("hint").color(Color32::RED);
+        let shown = frame(&ctx, &mut String::new(), hint, vec![]);
+        assert_eq!(shown.hint_colors, [Color32::RED]);
     }
 }
