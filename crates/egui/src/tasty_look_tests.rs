@@ -1,9 +1,9 @@
 //! Tasty patch: not part of upstream.
-//! The layout and look of egui 0.31 that Tasty keeps.
+//! The layout, look and focus rules of egui 0.31 that Tasty keeps.
 
 use crate::{
-    Button, CentralPanel, Checkbox, Color32, Context, Event, Id, Key, Modifiers, Pos2, RawInput,
-    Rect, ScrollArea, Shape, Spinner, Stroke, TextEdit, Ui, Vec2, vec2,
+    Area, Button, CentralPanel, Checkbox, Color32, Context, Event, Id, Key, Modifiers, Pos2,
+    RawInput, Rect, ScrollArea, Shape, Spinner, Stroke, TextEdit, Ui, Vec2, vec2,
 };
 
 fn frame(ctx: &Context, events: Vec<Event>, mut add: impl FnMut(&mut Ui)) -> Vec<Shape> {
@@ -150,4 +150,64 @@ fn disabled_and_weak_colors_can_fade_towards_the_background() {
     });
     let visuals = &ctx.global_style().visuals;
     assert_eq!(color, Some(visuals.gray_out(visuals.text_color())));
+}
+
+fn key(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+#[test]
+fn an_area_takes_the_focus_by_tab() {
+    for movable in [false, true] {
+        let ctx = Context::default();
+        for events in [vec![], vec![], vec![key(Key::Tab, Modifiers::NONE)], vec![]] {
+            ctx.run_pass(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    Area::new(Id::unique("area"))
+                        .movable(movable)
+                        .show(ctx, |ui| ui.allocate_space(vec2(10.0, 10.0)));
+                },
+            )
+            .textures_delta
+            .clear();
+        }
+        assert!(ctx.memory(|m| m.focused()).is_some(), "movable: {movable}");
+    }
+}
+
+/// A held modifier does not stop Tab, the arrows and Escape from moving or releasing the focus.
+#[test]
+fn modifiers_do_not_change_the_focus_keys() {
+    let second_focused = |event: Event| {
+        let ctx = Context::default();
+        let mut ids = Vec::new();
+        for (pass, events) in [vec![], vec![], vec![event], vec![]]
+            .into_iter()
+            .enumerate()
+        {
+            frame(&ctx, events, |ui| {
+                ids = vec![ui.button("one").id, ui.button("two").id];
+            });
+            if pass == 0 {
+                ctx.memory_mut(|m| m.request_focus(ids[0]));
+            }
+        }
+        (ctx.memory(|m| m.focused()), ids[1])
+    };
+    let (focused, second) = second_focused(key(Key::Tab, Modifiers::CTRL));
+    assert_eq!(focused, Some(second));
+    let (focused, second) = second_focused(key(Key::ArrowDown, Modifiers::ALT));
+    assert_eq!(focused, Some(second));
+    let (focused, _) = second_focused(key(Key::Escape, Modifiers::SHIFT));
+    assert_eq!(focused, None);
 }

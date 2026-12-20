@@ -560,10 +560,11 @@ impl Area {
         let mut move_response = {
             let interact_id = layer_id.id.with("move");
             let sense = sense.unwrap_or_else(|| {
+                // Tasty patch: an area can take the focus by tab.
                 if movable {
-                    Sense::DRAG
+                    Sense::drag()
                 } else if interactable {
-                    Sense::CLICK // allow clicks to bring to front
+                    Sense::click() // allow clicks to bring to front
                 } else {
                     Sense::hover()
                 }
