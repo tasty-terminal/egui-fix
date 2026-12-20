@@ -133,6 +133,9 @@ pub struct State {
     /// See [`Self::set_clipboard_shortcuts`].
     clipboard_shortcuts: bool,
 
+    /// See [`Self::set_primary_selection`].
+    primary_selection: bool,
+
     ime_cursor_rect_px: Option<egui::Rect>,
     old_ime_purpose: egui::IMEPurpose,
 
@@ -195,6 +198,7 @@ impl State {
 
             allow_ime: false,
             clipboard_shortcuts: true,
+            primary_selection: true,
             ime_cursor_rect_px: None,
             old_ime_purpose: egui::IMEPurpose::Normal,
             #[cfg(target_os = "macos")]
@@ -252,6 +256,15 @@ impl State {
     /// Places the text onto the clipboard.
     pub fn set_clipboard_text(&mut self, text: String) {
         self.clipboard.set_text(text);
+    }
+
+    /// Whether to use the PRIMARY selection of X11 and Wayland: selecting text fills it, and a
+    /// middle click pastes it. On by default.
+    ///
+    /// When off, a middle click does not read the selection. The read waits for the app that owns
+    /// the selection to answer.
+    pub fn set_primary_selection(&mut self, enabled: bool) {
+        self.primary_selection = enabled;
     }
 
     /// Returns [`false`] or the last value that [`Window::set_ime_allowed()`] was called with, used for debouncing.
@@ -885,7 +898,8 @@ impl State {
             });
 
             // Middle-click pastes the PRIMARY selection on X11 and Wayland:
-            if pressed
+            if self.primary_selection
+                && pressed
                 && button == egui::PointerButton::Middle
                 && let Some(text) = self.clipboard.get_primary_text()
                 && !text.is_empty()
@@ -1242,7 +1256,9 @@ impl State {
                     self.clipboard.set_text(text);
                 }
                 egui::OutputCommand::TextSelectionSettled(text) => {
-                    self.clipboard.set_primary_text(text);
+                    if self.primary_selection {
+                        self.clipboard.set_primary_text(text);
+                    }
                 }
                 egui::OutputCommand::CopyImage(image) => {
                     self.clipboard.set_image(&image);
