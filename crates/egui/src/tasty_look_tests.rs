@@ -211,3 +211,27 @@ fn modifiers_do_not_change_the_focus_keys() {
     let (focused, _) = second_focused(key(Key::Escape, Modifiers::SHIFT));
     assert_eq!(focused, None);
 }
+
+/// Only the pass in which the widget gives up the focus, or the one after the focus moved away
+/// between passes, reports it. A caller that commits on `lost_focus` commits once.
+#[test]
+fn lost_focus_is_reported_once() {
+    let ctx = Context::default();
+    let mut text = "text".to_owned();
+    let mut pass = |events, focus: bool| {
+        let mut lost = false;
+        frame(&ctx, events, |ui| {
+            let response = ui.add(TextEdit::singleline(&mut text));
+            if focus {
+                response.request_focus();
+            }
+            lost = response.lost_focus();
+        });
+        lost
+    };
+    pass(vec![], true);
+    assert!(!pass(vec![], false));
+    assert!(pass(vec![key(Key::Enter, Modifiers::NONE)], false));
+    assert!(!pass(vec![], false));
+    assert!(!pass(vec![], false));
+}
