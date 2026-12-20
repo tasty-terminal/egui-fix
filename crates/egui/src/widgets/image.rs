@@ -1,7 +1,7 @@
 use alloc::{borrow::Cow, sync::Arc};
 use core::{slice::Iter, time::Duration};
 
-use emath::{Align, Float as _, GuiRounding as _, NumExt as _, Rot2};
+use emath::{Align, Float as _, NumExt as _, Rot2};
 use epaint::{
     RectShape,
     text::{LayoutJob, TextFormat, TextWrapping},
@@ -380,23 +380,10 @@ impl<'a> Image<'a> {
     /// ```
     #[inline]
     pub fn paint_at(&self, ui: &Ui, rect: Rect) {
-        let pixels_per_point = ui.pixels_per_point();
-
-        let rect = rect.round_to_pixels(pixels_per_point);
-
-        // Load exactly the size of the rectangle we are painting to.
-        // This is important for getting crisp SVG:s.
-        let pixel_size = (pixels_per_point * rect.size()).round();
-
-        let texture = self.source(ui.ctx()).clone().load(
-            ui.ctx(),
-            self.texture_options,
-            SizeHint::Size {
-                width: pixel_size.x as _,
-                height: pixel_size.y as _,
-                maintain_aspect_ratio: false, // no - just get exactly what we asked for
-            },
-        );
+        // Tasty patch: not part of upstream.
+        // Keep the rectangle and the size of the texture as egui 0.31 did, without rounding the
+        // rectangle to pixels first.
+        let texture = self.load_for_size(ui.ctx(), rect.size());
 
         paint_texture_load_result(
             ui,

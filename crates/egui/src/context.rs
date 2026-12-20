@@ -514,7 +514,7 @@ impl ContextImpl {
         viewport.this_pass.begin_pass();
 
         {
-            // Areas that are not interactable are click-through: skip them in the hit-test.
+            // Tooltips that are not interactable are click-through: skip them in the hit-test.
             let mut layers: Vec<LayerId> = viewport
                 .prev_pass
                 .widgets

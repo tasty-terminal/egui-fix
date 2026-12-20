@@ -1239,8 +1239,13 @@ impl Areas {
     }
 
     /// Can the user interact with this layer or it's widgets, or do clicks go straight through it?
+    ///
+    /// Tasty patch: not part of upstream.
+    /// Only tooltips let the pointer through. egui 0.31 reported hover for the widgets of any other
+    /// non-interactable area, and Tasty shows tooltips for them.
     pub(crate) fn is_interactable(&self, layer_id: LayerId) -> bool {
-        self.get(layer_id.id).is_none_or(|area| area.interactable)
+        layer_id.order != Order::Tooltip
+            || self.get(layer_id.id).is_none_or(|area| area.interactable)
     }
 
     /// All layers back-to-front, top is last.

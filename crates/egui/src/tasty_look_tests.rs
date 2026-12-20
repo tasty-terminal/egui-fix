@@ -2,8 +2,9 @@
 //! The layout, look and focus rules of egui 0.31 that Tasty keeps.
 
 use crate::{
-    Area, Button, CentralPanel, Checkbox, Color32, Context, Event, Id, Key, Modifiers, Pos2,
-    RawInput, Rect, ScrollArea, Shape, Spinner, Stroke, TextEdit, Ui, Vec2, vec2,
+    Area, Button, CentralPanel, Checkbox, Color32, Context, Event, Id, Image, Key, Modifiers,
+    Order, Pos2, RawInput, Rect, ScrollArea, Sense, Shape, Spinner, Stroke, TextEdit, TextureId,
+    Ui, Vec2, load::SizedTexture, vec2,
 };
 
 fn frame(ctx: &Context, events: Vec<Event>, mut add: impl FnMut(&mut Ui)) -> Vec<Shape> {
@@ -234,4 +235,50 @@ fn lost_focus_is_reported_once() {
     assert!(pass(vec![key(Key::Enter, Modifiers::NONE)], false));
     assert!(!pass(vec![], false));
     assert!(!pass(vec![], false));
+}
+
+#[test]
+fn a_widget_in_a_non_interactable_area_is_hovered() {
+    let ctx = Context::default();
+    let widget = Rect::from_min_size(Pos2::new(50.0, 50.0), vec2(40.0, 20.0));
+    for order in [Order::Middle, Order::Foreground, Order::Tooltip] {
+        let mut hovered = false;
+        for pass in 0..4 {
+            let events = if pass == 1 {
+                vec![Event::PointerMoved(widget.center())]
+            } else {
+                vec![]
+            };
+            frame(&ctx, events, |ui| {
+                Area::new(Id::unique(("passive", order)))
+                    .order(order)
+                    .interactable(false)
+                    .fixed_pos(widget.min)
+                    .show(ui.ctx(), |ui| {
+                        let (_, response) = ui.allocate_exact_size(widget.size(), Sense::hover());
+                        hovered = response.hovered();
+                    });
+            });
+        }
+        // A tooltip lets the pointer through, or it would take the hover from its widget.
+        assert_eq!(hovered, order != Order::Tooltip, "{order:?}");
+    }
+}
+
+#[test]
+fn an_image_is_painted_in_the_given_rectangle() {
+    let ctx = Context::default();
+    let rect = Rect::from_min_size(Pos2::new(21.5, 10.25), vec2(19.2, 19.2));
+    let shapes = frame(&ctx, vec![], |ui| {
+        let texture = SizedTexture::new(TextureId::User(1), rect.size());
+        Image::new(texture).paint_at(ui, rect);
+    });
+    let images: Vec<Rect> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(shape) if shape.brush.is_some() => Some(shape.rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images, [rect]);
 }
