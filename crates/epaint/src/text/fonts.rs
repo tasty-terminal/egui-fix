@@ -364,7 +364,8 @@ impl FontsView<'_> {
     ///
     /// If the font doesn't exist, this will return `0.0`.
     pub fn glyph_width(&mut self, font_id: &FontId, c: char) -> f32 {
-        self.fonts.glyph_width(&font_id.family, c, font_id.size)
+        self.fonts
+            .glyph_width(&font_id.family, c, font_id.size, self.pixels_per_point)
     }
 
     /// Do the installed fonts have this glyph?
@@ -738,7 +739,13 @@ impl FontsImpl {
     /// Width of this character in points, at the font's default variation location.
     ///
     /// Returns `0.0` if no font has the character.
-    pub fn glyph_width(&mut self, family: &FontFamily, c: char, font_size: f32) -> f32 {
+    pub fn glyph_width(
+        &mut self,
+        family: &FontFamily,
+        c: char,
+        font_size: f32,
+        pixels_per_point: f32,
+    ) -> f32 {
         let family = self.family_key(family);
         let face_key = self.resolve_face(family, c);
         let Some(face) = self.faces.get_mut(face_key) else {
@@ -752,6 +759,14 @@ impl FontsImpl {
         else {
             return 0.0;
         };
+        // Tasty patch: not part of upstream.
+        // epaint 0.31 gave the advance of the layout, whose scale comes from a whole pixel height.
+        if face.legacy_layout() {
+            let metrics =
+                face.styled_metrics(pixels_per_point, font_size, &VariationCoords::default());
+            return glyph_info.advance_width_unscaled.0 * metrics.px_scale_factor
+                / pixels_per_point;
+        }
         glyph_info.advance_width_unscaled.0 * face.px_scale_factor(font_size)
     }
 
@@ -1416,6 +1431,32 @@ mod tasty_legacy_layout_tests {
         for (x, expected) in xs(&galley).into_iter().zip([0.0, 6.6, 11.6]) {
             assert!((x - expected).abs() < 1e-4, "{x} {expected}");
         }
+    }
+
+    /// epaint 0.31 answered `glyph_width` with the advance the layout gives that glyph, which
+    /// depends on `pixels_per_point` because the scale comes from a whole pixel height.
+    #[test]
+    fn the_glyph_width_is_the_advance_of_the_layout() {
+        let mut fonts = fonts(true);
+        let mut off = Vec::new();
+        for ppp in [1.0, 1.25, 1.5, 2.0] {
+            for size in [9.0, 11.0, 12.5, 13.0] {
+                for c in ['0', 'a', 'M'] {
+                    let laid_out = lay(&mut fonts, ppp, size, &c.to_string(), 0.0).rows[0].glyphs
+                        [0]
+                    .advance_width;
+                    let width = fonts
+                        .with_pixels_per_point(ppp)
+                        .glyph_width(&FontId::proportional(size), c);
+                    if (width - laid_out).abs() > 1e-5 {
+                        off.push(format!(
+                            "ppp {ppp} size {size} {c:?}: {width} != {laid_out}"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(off.is_empty(), "{}", off.join("\n"));
     }
 
     /// Switching the option lays out again at run time.
