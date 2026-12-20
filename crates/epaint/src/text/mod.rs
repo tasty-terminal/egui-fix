@@ -76,7 +76,8 @@ pub struct TextOptions {
     ///   of its last glyph,
     /// * the font is scaled so that its height (ascent + descent) is a whole number of pixels,
     /// * no kerning, ligatures, or contextual alternates,
-    /// * [`TextFormat::extra_letter_spacing`] is not added at the start of a section.
+    /// * [`TextFormat::extra_letter_spacing`] is not added at the start of a section,
+    /// * a character no font has is drawn as U+25FB, or `?`, instead of the `.notdef` glyph.
     ///
     /// Default: `false`.
     #[cfg_attr(feature = "serde", serde(default))]

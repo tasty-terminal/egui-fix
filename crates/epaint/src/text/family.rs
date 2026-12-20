@@ -12,6 +12,10 @@ use crate::text::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct FamilyKey(pub(crate) usize);
 
+/// Tasty patch: not part of upstream.
+/// What [`crate::text::TextOptions::legacy_layout`] draws for a character no font has.
+pub(super) const LEGACY_MISSING_CHARS: [char; 2] = ['\u{25FB}', '?'];
+
 /// The fallback chain of one [`FontFamily`], and the caches for resolving chars against it.
 ///
 /// This is the only place that decides which face renders a given char:
@@ -201,7 +205,17 @@ impl Family {
                     c as u32,
                     self.name
                 );
-                self.notdef_face()
+                // Tasty patch: not part of upstream.
+                // epaint 0.31 drew one of these characters instead.
+                let legacy = self
+                    .primary()
+                    .and_then(|primary| faces.get(primary))
+                    .is_some_and(|primary| primary.legacy_layout());
+                LEGACY_MISSING_CHARS
+                    .into_iter()
+                    .filter(|_| legacy)
+                    .find_map(|square| self.find_face_for_char(square, faces))
+                    .unwrap_or_else(|| self.notdef_face())
             });
         self.face_cache.insert(c, font_key);
         font_key

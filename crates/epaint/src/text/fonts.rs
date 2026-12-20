@@ -7,7 +7,7 @@ use crate::{
         GlyphBitmap, GlyphRasterizer, GlyphRasterizerRequest, LayoutJob, RasterizedGlyph,
         TextOptions, VariationCoords,
         face_store::{FaceStore, FontFaceKey},
-        family::{Family, FamilyKey},
+        family::{Family, FamilyKey, LEGACY_MISSING_CHARS},
         font_face::{FontFace, GlyphInfo, ShapedGlyph},
         font_provider::FontProviders,
         galley_cache::GalleyCache,
@@ -672,6 +672,11 @@ impl FontsImpl {
             return (face_key, glyph_info);
         }
 
+        // Tasty patch: not part of upstream.
+        if let Some(glyph_info) = legacy_missing_glyph_info(face, metrics) {
+            return (face_key, glyph_info);
+        }
+
         // `c` is in no face: render the face's `.notdef` glyph ("tofu") instead.
         let glyph_info = self
             .faces
@@ -740,7 +745,11 @@ impl FontsImpl {
             return 0.0;
         };
         let metrics = face.styled_metrics(1.0, font_size, &VariationCoords::default());
-        let Some(glyph_info) = face.glyph_info(c, &metrics) else {
+        // Tasty patch: `legacy_missing_glyph_info` is not part of upstream.
+        let Some(glyph_info) = face
+            .glyph_info(c, &metrics)
+            .or_else(|| legacy_missing_glyph_info(face, &metrics))
+        else {
             return 0.0;
         };
         glyph_info.advance_width_unscaled.0 * face.px_scale_factor(font_size)
@@ -753,6 +762,13 @@ impl FontsImpl {
     pub fn has_glyph(&mut self, family: &FontFamily, c: char) -> bool {
         let family = self.family_key(family);
         let face_key = self.resolve_face(family, c);
+        self.faces
+            .get_mut(face_key)
+            .is_some_and(|face| face.glyph_id_resolution(c).is_some())
+    }
+
+    /// Tasty patch: not part of upstream.
+    pub(super) fn face_has_char(&mut self, face_key: FontFaceKey, c: char) -> bool {
         self.faces
             .get_mut(face_key)
             .is_some_and(|face| face.glyph_id_resolution(c).is_some())
@@ -1273,6 +1289,15 @@ mod tasty_patch_tests {
 }
 
 /// Tasty patch: not part of upstream.
+/// With [`TextOptions::legacy_layout`], what epaint 0.31 drew for a character no font has.
+fn legacy_missing_glyph_info(face: &mut FontFace, metrics: &StyledMetrics) -> Option<GlyphInfo> {
+    face.legacy_layout()
+        .then_some(LEGACY_MISSING_CHARS)?
+        .into_iter()
+        .find_map(|square| face.glyph_info(square, metrics))
+}
+
+/// Tasty patch: not part of upstream.
 /// [`TextOptions::legacy_layout`]. The expected numbers were read from epaint 0.31.1.
 #[cfg(all(test, feature = "default_fonts"))]
 mod tasty_legacy_layout_tests {
@@ -1344,6 +1369,44 @@ mod tasty_legacy_layout_tests {
     fn a_size_below_half_a_pixel_has_no_width() {
         let galley = lay(&mut fonts(true), 1.0, 0.01, "00", 0.0);
         assert!(galley.size().x < 0.01, "{}", galley.size().x);
+    }
+
+    /// A character no font has is drawn as the white square, or `?` when no font has that either.
+    #[test]
+    fn a_missing_character_is_drawn_as_a_square() {
+        let shape = |galley: &Galley| {
+            let glyph = galley.rows[0].glyphs[0];
+            (
+                glyph.advance_width,
+                glyph.uv_rect.size,
+                glyph.uv_rect.offset,
+            )
+        };
+        let mut legacy = fonts(true);
+        let missing = lay(&mut legacy, 1.0, 12.0, "\u{0E01}", 0.0);
+        assert_eq!(missing.size().x, 12.125);
+        let square = lay(&mut legacy, 1.0, 12.0, "\u{25FB}", 0.0);
+        assert_eq!(shape(&missing), shape(&square));
+        assert!(!legacy.has_glyph(&FontId::proportional(12.0), '\u{0E01}'));
+        let font = FontId::proportional(12.0);
+        let mut view = legacy.with_pixels_per_point(1.0);
+        assert_eq!(
+            view.glyph_width(&font, '\u{0E01}'),
+            view.glyph_width(&font, '\u{25FB}')
+        );
+        let mixed = lay(&mut legacy, 1.0, 12.0, "a\u{0E01}b", 0.0);
+        assert_eq!(xs(&mixed), [0.0, 6.0, 18.0]);
+        assert_eq!(mixed.size().x, 24.75);
+
+        let mut definitions = FontDefinitions::default();
+        for fonts in definitions.families.values_mut() {
+            *fonts = vec!["Ubuntu-Light".to_owned()];
+        }
+        let mut latin = Fonts::new(*legacy.options(), definitions);
+        assert_eq!(
+            shape(&lay(&mut latin, 1.0, 12.0, "\u{0E01}", 0.0)),
+            shape(&lay(&mut latin, 1.0, 12.0, "?", 0.0))
+        );
     }
 
     /// The letter spacing moves the glyph by a fraction, which only the drawing rounds.

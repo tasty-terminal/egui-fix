@@ -382,7 +382,9 @@ fn layout_shaped_run(
                 // The shaper had no glyph, but the face may still resolve the character
                 // (e.g. `\t` and thin spaces become a space with a custom advance).
                 // Only a genuine `.notdef` is a missing glyph.
-                if glyph_info.id == Some(skrifa::GlyphId::NOTDEF) {
+                if glyph_info.id == Some(skrifa::GlyphId::NOTDEF)
+                    || !fonts.face_has_char(fallback_key, chr)
+                {
                     fonts.on_missing_glyph(ctx.family, cluster_text);
                 }
                 let mut advance_width_px =
