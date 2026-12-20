@@ -48,6 +48,11 @@ pub struct GlyphAllocation {
     /// A color glyph (e.g. emoji), stored with its own colors in the atlas.
     /// Do not tint it with the text color.
     pub is_color: bool,
+
+    /// Tasty patch: not part of upstream.
+    /// the bitmap is larger than [`MAX_GLYPH_SIZE`], so nothing is drawn.
+    /// The layout then limits the advance of the glyph to one em.
+    pub(crate) oversized: bool,
 }
 
 /// An outline glyph in the atlas, positioned for one [`ShapedGlyph`].
@@ -302,6 +307,15 @@ impl GlyphAtlas {
             ..
         } = self;
         let allocation = *outline_glyphs.entry(key).or_insert_with(|| {
+            // Tasty patch: not part of upstream.
+            // refuse before rendering, since the bitmap of a huge glyph can take gigabytes.
+            if face.is_oversized_glyph(metrics, glyph_id, bin) {
+                log::warn!("Left a glyph blank: it is larger than {MAX_GLYPH_SIZE} pixels");
+                return GlyphAllocation {
+                    oversized: true,
+                    ..Default::default()
+                };
+            }
             face.rasterize_glyph(metrics, glyph_id, bin)
                 .and_then(|bitmap| {
                     let transfer = Self::transfer_function(atlas, bitmap.is_color);
@@ -311,6 +325,7 @@ impl GlyphAtlas {
                     Some(GlyphAllocation {
                         uv_rect,
                         is_color: bitmap.is_color,
+                        oversized: false,
                     })
                 })
                 .unwrap_or_default()
@@ -356,7 +371,11 @@ impl GlyphAtlas {
                 let uv_rect =
                     Self::allocate_bitmap(&mut self.atlas, &bitmap, pixels_per_point, transfer)?;
                 Some(RasterGlyphAllocation {
-                    allocation: GlyphAllocation { uv_rect, is_color },
+                    allocation: GlyphAllocation {
+                        uv_rect,
+                        is_color,
+                        oversized: false,
+                    },
                     advance_px,
                 })
             });

@@ -185,7 +185,9 @@ impl ShapingContext {
         face_metrics: &StyledMetrics,
         alloc: GlyphAllocation,
     ) -> Glyph {
-        let GlyphAllocation { uv_rect, is_color } = alloc;
+        let GlyphAllocation {
+            uv_rect, is_color, ..
+        } = alloc;
         Glyph {
             chr,
             pos: pos2(physical_x as f32 / self.pixels_per_point, f32::NAN),
@@ -345,7 +347,7 @@ fn layout_shaped_run(
                 if glyph_info.id == Some(skrifa::GlyphId::NOTDEF) {
                     fonts.on_missing_glyph(ctx.family, cluster_text);
                 }
-                let advance_width_px =
+                let mut advance_width_px =
                     glyph_info.advance_width_unscaled.0 * fallback_metrics.px_scale_factor;
                 let OutlineGlyph { allocation, x_px } = allocate_glyph_info(
                     fonts,
@@ -355,6 +357,8 @@ fn layout_shaped_run(
                     paragraph.cursor_x_px,
                     chr,
                 );
+                advance_width_px =
+                    limit_oversized_advance(advance_width_px, &allocation, &fallback_metrics);
 
                 paragraph.cursor_x_px += advance_width_px;
 
@@ -378,6 +382,9 @@ fn layout_shaped_run(
             // is not part of the cached ShapedGlyph / GlyphAllocation.
             glyph_alloc.uv_rect.offset.y += y_offset_px / ctx.pixels_per_point;
 
+            advance_width_px =
+                limit_oversized_advance(advance_width_px, &glyph_alloc, face_metrics);
+
             paragraph.cursor_x_px += advance_width_px;
 
             ctx.glyph(chr, x_px, advance_width_px, face_metrics, glyph_alloc)
@@ -396,6 +403,21 @@ fn layout_shaped_run(
             cluster_glyph_count,
             face_metrics,
         );
+    }
+}
+
+/// Tasty patch: not part of upstream.
+/// the advance of a glyph left blank for its size is at most one em. It can be tens of
+/// thousands of points and would push the rest of the line off the window.
+fn limit_oversized_advance(
+    advance_width_px: f32,
+    allocation: &GlyphAllocation,
+    metrics: &StyledMetrics,
+) -> f32 {
+    if allocation.oversized {
+        advance_width_px.min(metrics.scale)
+    } else {
+        advance_width_px
     }
 }
 

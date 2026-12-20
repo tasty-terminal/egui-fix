@@ -174,6 +174,37 @@ impl FontCell {
         })
     }
 
+    /// Tasty patch: not part of upstream.
+    /// whether the unhinted outline of this glyph is larger than
+    /// [`crate::text::MAX_GLYPH_SIZE`] on either side.
+    /// A glyph without an outline is not.
+    fn is_oversized_outline(
+        &self,
+        metrics: &StyledMetrics,
+        glyph_id: GlyphId,
+        bin: SubpixelBin,
+    ) -> bool {
+        let Some(outline) = self.borrow_dependent().outline_glyphs.get(glyph_id) else {
+            return false;
+        };
+        let mut path = kurbo::BezPath::new();
+        let mut pen = VelloPen {
+            path: &mut path,
+            x_offset: bin.as_float() as f64,
+        };
+        let location: skrifa::instance::LocationRef<'_> = (&metrics.location).into();
+        let settings = skrifa::outline::DrawSettings::unhinted(
+            skrifa::instance::Size::new(metrics.scale),
+            location,
+        );
+        if outline.draw(settings, &mut pen).is_err() {
+            return false;
+        }
+        let bounds = path.control_box().expand();
+        let max = crate::text::MAX_GLYPH_SIZE as f64;
+        max < bounds.width() || max < bounds.height()
+    }
+
     /// Does this glyph have a color bitmap (`sbix`, `CBDT`) or a `COLR` paint graph?
     #[cfg(feature = "color_fonts")]
     fn has_color_glyph(&self, glyph_id: GlyphId, size: skrifa::instance::Size) -> bool {
@@ -657,6 +688,18 @@ impl FontFace {
                 false
             }
         }
+    }
+
+    /// Tasty patch: not part of upstream.
+    /// whether the atlas refuses this glyph for its size. Color glyphs are bounded by their canvas.
+    pub(crate) fn is_oversized_glyph(
+        &self,
+        metrics: &StyledMetrics,
+        glyph_id: GlyphId,
+        bin: SubpixelBin,
+    ) -> bool {
+        !self.is_color_glyph(metrics, glyph_id)
+            && self.font.is_oversized_outline(metrics, glyph_id, bin)
     }
 
     /// Render a glyph to a bitmap: a color glyph if the font has one, else the outline as coverage.
