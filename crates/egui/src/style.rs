@@ -3144,6 +3144,9 @@ pub fn font_tweak_ui(ui: &mut Ui, tweak: &mut FontTweak, axes: &[FontVariationAx
                 thin_space_width,
                 tab_size,
                 subpixel_binning,
+                // Tasty patch: not part of upstream.
+                // `FontTweak::skip_chars` has no editor here.
+                ..
             } = tweak;
 
             ui.label("Scale");

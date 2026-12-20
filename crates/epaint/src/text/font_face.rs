@@ -480,11 +480,26 @@ impl FontFace {
         });
     }
 
+    /// Tasty patch: not part of upstream.
+    /// whether [`FontTweak::skip_chars`] of this font has `chr`.
+    pub(crate) fn skips_char(&self, chr: char) -> bool {
+        self.tweak
+            .skip_chars
+            .iter()
+            .any(|range| range.contains(&chr))
+    }
+
     /// Code points that will always be replaced by the `.notdef` glyph ("tofu").
     ///
     /// See also [`invisible_char`].
     fn ignore_character(&self, chr: char) -> bool {
         use crate::text::FontDefinitions;
+
+        // Tasty patch: not part of upstream.
+        // ranges this font does not draw, for any font name.
+        if self.skips_char(chr) {
+            return true;
+        }
 
         if !FontDefinitions::builtin_font_names().contains(&self.name.as_str()) {
             return false;

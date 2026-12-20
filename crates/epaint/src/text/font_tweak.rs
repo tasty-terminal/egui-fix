@@ -59,6 +59,14 @@ pub struct FontTweak {
     ///
     /// Default: `4.0`.
     pub tab_size: f32,
+
+    /// Tasty patch: not part of upstream.
+    /// Code point ranges this font does not draw. A lookup in them goes on to the next font of the
+    /// family, as if the font had no glyph there. Not serialized.
+    ///
+    /// Default: empty.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub skip_chars: &'static [core::ops::RangeInclusive<char>],
 }
 
 impl Default for FontTweak {
@@ -73,6 +81,7 @@ impl Default for FontTweak {
             coords: VariationCoords::default(),
             thin_space_width: 0.5,
             tab_size: 4.0,
+            skip_chars: &[],
         }
     }
 }
