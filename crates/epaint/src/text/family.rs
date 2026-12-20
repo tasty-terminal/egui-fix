@@ -1,7 +1,7 @@
 use alloc::collections::BTreeMap;
 
 use crate::text::{
-    FontFamily,
+    FontFamily, MONO_LINE_SANS_FAMILY,
     face_store::{FaceStore, FontFaceKey},
     font_provider::FontProviders,
 };
@@ -26,6 +26,15 @@ pub(crate) struct Family {
     /// Configured fonts first, then any discovered by the [`FontProviders`].
     chain: Vec<FontFaceKey>,
 
+    /// Tasty patch: not part of upstream.
+    /// the face whose line box all faces of this family use.
+    /// Only set for [`crate::text::MONO_LINE_SANS_FAMILY`].
+    line_box: Option<FontFaceKey>,
+
+    /// Tasty patch: not part of upstream.
+    /// the last configured face, when it must not draw what the primary face skips.
+    last_resort: Option<FontFaceKey>,
+
     /// Cache: `char → which face in the fallback chain owns this char`.
     ///
     /// Location-independent (fallback choice depends only on charmap support,
@@ -39,8 +48,16 @@ pub(crate) struct Family {
 impl Family {
     /// Install the fonts the providers want for `name` up front, in provider order.
     pub fn new(name: &FontFamily, faces: &mut FaceStore, providers: &FontProviders) -> Self {
+        // Tasty patch: not part of upstream.
+        // see `MONO_LINE_SANS_FAMILY`.
+        let mono_line = matches!(name, FontFamily::Name(n) if &**n == MONO_LINE_SANS_FAMILY);
+        let configured = if mono_line {
+            &FontFamily::Proportional
+        } else {
+            name
+        };
         let mut chain: Vec<FontFaceKey> = Vec::new();
-        for insert in providers.fonts_for_family(name) {
+        for insert in providers.fonts_for_family(configured) {
             match faces.install(&insert.name, &insert.data) {
                 Ok(key) => {
                     if !chain.contains(&key) {
@@ -49,6 +66,29 @@ impl Family {
                 }
                 Err(err) => {
                     panic!("Error parsing {:?} TTF/OTF font file: {err}", insert.name);
+                }
+            }
+        }
+        // Tasty patch: not part of upstream.
+        // the first mono font gives the line box and is the last resort.
+        let mut line_box = None;
+        let mut last_resort = None;
+        if mono_line
+            && let Some(mono) = providers
+                .fonts_for_family(&FontFamily::Monospace)
+                .into_iter()
+                .next()
+        {
+            match faces.install(&mono.name, &mono.data) {
+                Ok(key) => {
+                    line_box = Some(key);
+                    if !chain.contains(&key) {
+                        chain.push(key);
+                        last_resort = Some(key);
+                    }
+                }
+                Err(err) => {
+                    panic!("Error parsing {:?} TTF/OTF font file: {err}", mono.name);
                 }
             }
         }
@@ -68,6 +108,8 @@ impl Family {
         Self {
             name: name.clone(),
             chain,
+            line_box,
+            last_resort,
             face_cache: Default::default(),
             characters: None,
         }
@@ -82,6 +124,24 @@ impl Family {
     #[inline]
     pub fn primary(&self) -> Option<FontFaceKey> {
         self.chain.first().copied()
+    }
+
+    /// Tasty patch: not part of upstream.
+    /// the face whose line box all faces of this family use, if any.
+    #[inline]
+    pub fn line_box(&self) -> Option<FontFaceKey> {
+        self.line_box
+    }
+
+    /// Tasty patch: not part of upstream.
+    /// whether `key` is the last resort and `c` is in the ranges the primary face skips.
+    fn last_resort_skips(&self, key: FontFaceKey, c: char, faces: &FaceStore) -> bool {
+        self.last_resort == Some(key)
+            && self.primary() != Some(key)
+            && self
+                .primary()
+                .and_then(|primary| faces.get(primary))
+                .is_some_and(|primary| primary.skips_char(c))
     }
 
     /// Find which face in the fallback chain owns `c`.
@@ -170,21 +230,13 @@ impl Family {
 
     /// The first face in the whole chain whose charmap supports `c`.
     fn find_face_for_char(&self, c: char, faces: &mut FaceStore) -> Option<FontFaceKey> {
-        Self::find_face_for_char_in(&self.chain, c, faces)
-    }
-
-    /// The first of `chain` whose charmap supports `c`.
-    ///
-    /// Does not touch [`Self::face_cache`].
-    fn find_face_for_char_in(
-        chain: &[FontFaceKey],
-        c: char,
-        faces: &mut FaceStore,
-    ) -> Option<FontFaceKey> {
-        chain.iter().copied().find(|&key| {
-            faces
-                .get_mut(key)
-                .is_some_and(|face| face.glyph_id_resolution(c).is_some())
+        self.chain.iter().copied().find(|&key| {
+            // Tasty patch: not part of upstream.
+            // the last resort of `MONO_LINE_SANS_FAMILY` skips what the primary face skips.
+            !self.last_resort_skips(key, c, faces)
+                && faces
+                    .get_mut(key)
+                    .is_some_and(|face| face.glyph_id_resolution(c).is_some())
         })
     }
 
@@ -199,6 +251,10 @@ impl Family {
 
     /// All supported characters, and in which faces they are available.
     pub fn characters(&mut self, faces: &FaceStore) -> &BTreeMap<char, Vec<String>> {
+        // Tasty patch: not part of upstream.
+        // ranges the last resort does not draw, see `Self::last_resort_skips`.
+        let last_resort = self.last_resort;
+        let primary = self.primary().and_then(|key| faces.get(key));
         self.characters.get_or_insert_with(|| {
             let mut characters: BTreeMap<char, Vec<String>> = Default::default();
             for key in &self.chain {
@@ -206,6 +262,9 @@ impl Family {
                     continue;
                 };
                 for chr in face.characters() {
+                    if last_resort == Some(*key) && primary.is_some_and(|p| p.skips_char(chr)) {
+                        continue;
+                    }
                     characters
                         .entry(chr)
                         .or_default()

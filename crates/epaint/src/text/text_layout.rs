@@ -330,14 +330,13 @@ fn layout_shaped_run(
                 // Use the fallback font face (not run.font_key which returned NOTDEF).
                 let fallback_key = fonts.resolve_face(ctx.family, chr);
                 let fallback_metrics = fonts
-                    .face(fallback_key)
-                    .map(|face| {
-                        face.styled_metrics(
-                            ctx.pixels_per_point,
-                            ctx.font_size,
-                            &Default::default(),
-                        )
-                    })
+                    .face_metrics(
+                        ctx.family,
+                        fallback_key,
+                        ctx.pixels_per_point,
+                        ctx.font_size,
+                        &Default::default(),
+                    )
                     .unwrap_or_default();
                 let (_, glyph_info) = fonts.glyph_info(ctx.family, chr, &fallback_metrics);
 
@@ -608,8 +607,15 @@ fn layout_section(
                 continue;
             };
 
-            let face_metrics =
-                font_face.styled_metrics(pixels_per_point, font_size, &format.coords);
+            let face_metrics = fonts
+                .face_metrics(
+                    family,
+                    run.font_key,
+                    pixels_per_point,
+                    font_size,
+                    &format.coords,
+                )
+                .unwrap_or_default();
 
             // Set buffer flags for paragraph boundary context.
             let mut flags = harfrust::BufferFlags::empty();
@@ -918,10 +924,13 @@ fn replace_last_glyph_with_overflow_character(
         } else {
             let face_key = fonts.resolve_face(family, overflow_character);
             let font_face_metrics = fonts
-                .face(face_key)
-                .map(|face| {
-                    face.styled_metrics(pixels_per_point, font_size, &section.format.coords)
-                })
+                .face_metrics(
+                    family,
+                    face_key,
+                    pixels_per_point,
+                    font_size,
+                    &section.format.coords,
+                )
                 .unwrap_or_default();
             let (_, glyph_info) = fonts.glyph_info(family, overflow_character, &font_face_metrics);
             (face_key, font_face_metrics, glyph_info)

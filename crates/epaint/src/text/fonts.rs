@@ -24,6 +24,17 @@ use crate::{
 /// Must not exceed the minimum width of the [`TextureAtlas`] (1024).
 pub const MAX_GLYPH_SIZE: usize = 1024;
 
+/// Tasty patch: not part of upstream.
+/// a [`FontFamily::Name`] needing no registration. It draws the glyphs of the
+/// [`FontFamily::Proportional`] chain with the row height and baseline that the first font of
+/// [`FontFamily::Monospace`] has at the same size, so every glyph of the chain sits on one baseline.
+/// A small label can then change face with the UI language without moving the layout.
+/// That first mono font is also the last resort of this family: a character missing from the whole
+/// chain draws in it, as it did while the label was mono. The last resort does not draw the ranges
+/// the first font of the chain skips ([`crate::text::FontTweak::skip_chars`]), so a range the chain
+/// leaves to a later font is not drawn by the mono face either.
+pub const MONO_LINE_SANS_FAMILY: &str = "tasty-mono-line-sans";
+
 /// Identifies an independently rendered viewport's text-layout cache.
 ///
 /// [`Fonts`] shares font faces and its glyph atlas between all viewports, but each
@@ -679,13 +690,44 @@ impl FontsImpl {
         font_size: f32,
         coords: &VariationCoords,
     ) -> StyledMetrics {
-        self.family(family)
-            .primary()
+        // Tasty patch: not part of upstream.
+        // the metrics of `MONO_LINE_SANS_FAMILY` are those of the mono font.
+        let family = self.family(family);
+        family
+            .line_box()
+            .or_else(|| family.primary())
             .and_then(|key| self.faces.get(key))
             .map_or_else(
                 || StyledMetrics::without_font(pixels_per_point, font_size),
                 |face| face.styled_metrics(pixels_per_point, font_size, coords),
             )
+    }
+
+    /// Tasty patch: not part of upstream.
+    /// metrics of one face of the family. In [`MONO_LINE_SANS_FAMILY`] the line box
+    /// (ascent and row height) is that of the mono font, so all faces share one baseline.
+    pub fn face_metrics(
+        &self,
+        family: FamilyKey,
+        face: FontFaceKey,
+        pixels_per_point: f32,
+        font_size: f32,
+        coords: &VariationCoords,
+    ) -> Option<StyledMetrics> {
+        let mut metrics = self
+            .faces
+            .get(face)?
+            .styled_metrics(pixels_per_point, font_size, coords);
+        if let Some(line_box) = self
+            .family(family)
+            .line_box()
+            .and_then(|key| self.faces.get(key))
+        {
+            let line_box = line_box.styled_metrics(pixels_per_point, font_size, coords);
+            metrics.ascent = line_box.ascent;
+            metrics.row_height = line_box.row_height;
+        }
+        Some(metrics)
     }
 
     /// Width of this character in points, at the font's default variation location.
