@@ -439,6 +439,8 @@ pub mod widgets;
 #[cfg(debug_assertions)]
 mod callstack;
 pub mod class;
+#[cfg(test)]
+mod tasty_look_tests;
 
 pub use accesskit;
 pub use accesskit::Role;

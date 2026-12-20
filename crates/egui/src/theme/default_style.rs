@@ -196,6 +196,8 @@ impl StyleProvider<CheckboxStyle> for DefaultStyle {
                     .corner_radius
                     .at_most((0.3 * spacing.icon_width).round() as u8),
                 stroke: widget_visuals.bg_stroke,
+                // Tasty patch: the box grows by the expansion of the widget state.
+                inner_margin: widget_visuals.expansion.into(),
                 ..Default::default()
             },
             check_stroke: widget_visuals.fg_stroke,

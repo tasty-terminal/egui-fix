@@ -523,8 +523,14 @@ impl Ui {
     pub fn disable(&mut self) {
         self.enabled = false;
         if self.is_visible() {
-            self.painter
-                .multiply_opacity(self.visuals().disabled_alpha());
+            let visuals = self.visuals();
+            if visuals.fade_towards_background {
+                let color = visuals.widgets.noninteractive.weak_bg_fill;
+                self.painter.set_fade_to_color(color);
+            } else {
+                self.painter
+                    .multiply_opacity(self.visuals().disabled_alpha());
+            }
         }
     }
 

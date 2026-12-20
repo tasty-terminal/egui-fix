@@ -352,7 +352,10 @@ impl<'a> Button<'a> {
 
         // Override global style by local style
         if let Some(stroke) = stroke {
-            atom_layout_style.frame = atom_layout_style.frame.stroke(stroke);
+            // Tasty patch: an explicit stroke does not change the size of the button.
+            atom_layout_style.frame = atom_layout_style
+                .frame
+                .apply_stroke_and_expansion_without_layout_shift(stroke, 0.0);
         }
         if let Some(fill) = fill {
             atom_layout_style.frame = atom_layout_style.frame.fill(fill);

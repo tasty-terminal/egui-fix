@@ -1469,8 +1469,9 @@ impl Prepared {
                 )
             };
 
+            // Tasty patch: the scroll bar can take the focus by tab.
             let sense = if scroll_source.scroll_bar && ui.is_enabled() {
-                Sense::CLICK | Sense::DRAG
+                Sense::click_and_drag()
             } else {
                 Sense::hover()
             };

@@ -43,7 +43,7 @@ impl Spinner {
                 .color
                 .unwrap_or_else(|| ui.visuals().strong_text_color());
             let radius = (rect.height().min(rect.width()) * 0.5) - 2.0;
-            let n_points = (radius.round() as u32).clamp(8, 128);
+            let n_points = (radius.round() as u32).clamp(20, 128); // Tasty patch: a smoother small spinner
             let time = ui.input(|i| i.time);
             let start_angle = time * core::f64::consts::TAU;
             let end_angle = start_angle + 240f64.to_radians() * time.sin();

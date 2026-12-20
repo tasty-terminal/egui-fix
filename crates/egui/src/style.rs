@@ -1234,6 +1234,12 @@ pub struct Visuals {
 
     /// How much to modify the alpha of a disabled widget.
     pub disabled_alpha: f32,
+
+    /// Tasty patch: blend disabled widgets and weak text halfway towards
+    /// `widgets.noninteractive.weak_bg_fill`, as egui 0.31 did, instead of making them transparent.
+    ///
+    /// Then [`Self::disabled_alpha`] and [`Self::weak_text_alpha`] are not used.
+    pub fade_towards_background: bool,
 }
 
 impl Visuals {
@@ -1249,8 +1255,13 @@ impl Visuals {
     }
 
     pub fn weak_text_color(&self) -> Color32 {
-        self.weak_text_color
-            .unwrap_or_else(|| self.text_color().gamma_multiply(self.weak_text_alpha))
+        self.weak_text_color.unwrap_or_else(|| {
+            if self.fade_towards_background {
+                self.gray_out(self.text_color())
+            } else {
+                self.text_color().gamma_multiply(self.weak_text_alpha)
+            }
+        })
     }
 
     #[inline(always)]
@@ -1286,7 +1297,11 @@ impl Visuals {
     /// If this is undesirable use [`gray_out`](Self::gray_out).
     #[inline(always)]
     pub fn disable(&self, color: Color32) -> Color32 {
-        color.gamma_multiply(self.disabled_alpha())
+        if self.fade_towards_background {
+            self.gray_out(color)
+        } else {
+            color.gamma_multiply(self.disabled_alpha())
+        }
     }
 
     /// Returns a "grayed out" version of the given color.
@@ -1668,6 +1683,7 @@ impl Visuals {
 
             numeric_color_space: NumericColorSpace::GammaByte,
             disabled_alpha: 0.5,
+            fade_towards_background: false,
         }
     }
 
@@ -2436,6 +2452,7 @@ impl Visuals {
 
             numeric_color_space,
             disabled_alpha,
+            fade_towards_background,
         } = self;
 
         fn ui_optional_color(
@@ -2648,6 +2665,8 @@ impl Visuals {
             });
 
             ui.add(Slider::new(disabled_alpha, 0.0..=1.0).text("Disabled element alpha"));
+
+            ui.checkbox(fade_towards_background, "Fade towards background");
         });
 
         let dark_mode = *dark_mode;

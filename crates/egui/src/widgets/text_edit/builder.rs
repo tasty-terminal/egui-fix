@@ -758,6 +758,21 @@ impl<'t> TextEdit<'t> {
                 atoms.push_right(atom);
             }
 
+            // Tasty patch: handle the keys before choosing between the text and the hint text,
+            // so that what was typed or deleted shows in this pass. The width is known here only
+            // when nothing stands next to the text.
+            let mut events_handled = false;
+            if !hint_text.is_empty() && atoms.is_empty() && suffix.is_empty() {
+                let width = if should_shrink {
+                    allocate_width - frame.total_margin().sum().x
+                } else {
+                    f32::INFINITY
+                };
+                let mut galley = layouter(ui, text, width);
+                handle_events(ui, &mut galley, layouter, width, &mut *text);
+                events_handled = true;
+            }
+
             if text.as_str().is_empty() && !hint_text.is_empty() {
                 // Add hint_text (if any):
                 let mut shrunk = any_shrink;
@@ -801,7 +816,9 @@ impl<'t> TextEdit<'t> {
                 // and the newly typed letter. So we pass a clone instead, and accept having a frame
                 // delay on the very first keystroke.
                 let mut galley_clone = Arc::clone(&galley);
-                handle_events(ui, &mut galley_clone, layouter, available_width, &mut *text);
+                if !events_handled {
+                    handle_events(ui, &mut galley_clone, layouter, available_width, &mut *text);
+                }
 
                 get_galley = Some(galley);
             } else {
@@ -815,7 +832,15 @@ impl<'t> TextEdit<'t> {
                         // Handling events here allows us to update the galley immediately on
                         // keystrokes, avoiding frame delays, and ensuring the scroll_to within
                         // ScrollAreas works correctly.
-                        handle_events(ui, &mut galley, layouter, args.available_size.x, &mut *text);
+                        if !events_handled {
+                            handle_events(
+                                ui,
+                                &mut galley,
+                                layouter,
+                                args.available_size.x,
+                                &mut *text,
+                            );
+                        }
 
                         let intrinsic_size = galley.intrinsic_size();
                         let mut size = galley.size();

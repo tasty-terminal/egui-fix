@@ -1,0 +1,153 @@
+//! Tasty patch: not part of upstream.
+//! The layout and look of egui 0.31 that Tasty keeps.
+
+use crate::{
+    Button, CentralPanel, Checkbox, Color32, Context, Event, Id, Key, Modifiers, Pos2, RawInput,
+    Rect, ScrollArea, Shape, Spinner, Stroke, TextEdit, Ui, Vec2, vec2,
+};
+
+fn frame(ctx: &Context, events: Vec<Event>, mut add: impl FnMut(&mut Ui)) -> Vec<Shape> {
+    let raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+        events,
+        ..Default::default()
+    };
+    let mut output = ctx.run_pass(raw, |ctx| {
+        ctx.root_ui(|ui| {
+            CentralPanel::default().show(ui, |ui| add(ui));
+        });
+    });
+    output.textures_delta.clear();
+    output.shapes.into_iter().map(|s| s.shape).collect()
+}
+
+fn texts(shapes: &[Shape]) -> Vec<&str> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_stroke_does_not_change_the_size_of_a_button() {
+    let ctx = Context::default();
+    let mut sizes = Vec::new();
+    frame(&ctx, vec![], |ui| {
+        let stroke = Stroke::new(3.0, Color32::RED);
+        sizes.push(ui.add(Button::new("text")).rect.size());
+        sizes.push(ui.add(Button::new("text").stroke(stroke)).rect.size());
+        sizes.push(ui.add(Button::new("text").stroke(Stroke::NONE)).rect.size());
+    });
+    assert_eq!(sizes[0], sizes[1]);
+    assert_eq!(sizes[0], sizes[2]);
+}
+
+#[test]
+fn a_hovered_checkbox_grows_by_the_expansion() {
+    let ctx = Context::default();
+    ctx.all_styles_mut(|style| style.visuals.widgets.hovered.expansion = 2.0);
+    let fill = ctx.global_style().visuals.widgets.hovered.bg_fill;
+    let size = ctx.global_style().spacing.icon_width;
+    let mut checkbox = Rect::NOTHING;
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        let events = if checkbox.is_positive() {
+            vec![Event::PointerMoved(checkbox.center())]
+        } else {
+            vec![]
+        };
+        shapes = frame(&ctx, events, |ui| {
+            checkbox = ui.add(Checkbox::new(&mut false, "text")).rect;
+        });
+    }
+    let drawn = shapes.iter().find_map(|shape| match shape {
+        Shape::Rect(shape) if shape.fill == fill => Some(shape.rect.size()),
+        _ => None,
+    });
+    assert_eq!(drawn, Some(Vec2::splat(size + 4.0)));
+}
+
+#[test]
+fn a_scroll_bar_takes_the_focus_by_tab() {
+    let ctx = Context::default();
+    let tab = Event::Key {
+        key: Key::Tab,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    for events in [vec![], vec![], vec![tab], vec![]] {
+        frame(&ctx, events, |ui| {
+            ScrollArea::vertical()
+                .max_height(50.0)
+                .show(ui, |ui| ui.allocate_space(vec2(10.0, 500.0)));
+        });
+    }
+    assert!(ctx.memory(|m| m.focused()).is_some());
+}
+
+#[test]
+fn a_spinner_is_drawn_with_at_least_twenty_points() {
+    let ctx = Context::default();
+    let shapes = frame(&ctx, vec![], |ui| {
+        ui.add(Spinner::new().size(16.0));
+    });
+    let points = shapes.iter().find_map(|shape| match shape {
+        Shape::Path(path) => Some(path.points.len()),
+        _ => None,
+    });
+    assert_eq!(points, Some(20));
+}
+
+/// What is typed into, or deleted from, a field with a hint text shows in the same pass.
+#[test]
+fn the_hint_text_follows_the_text_in_the_same_pass() {
+    let ctx = Context::default();
+    let id = Id::unique("field");
+    let mut text = String::new();
+    let mut pass = |events| {
+        frame(&ctx, events, |ui| {
+            ui.add(TextEdit::singleline(&mut text).id(id).hint_text("hint"));
+        })
+    };
+    assert!(texts(&pass(vec![])).contains(&"hint"));
+    ctx.memory_mut(|m| m.request_focus(id));
+    pass(vec![]);
+    assert!(texts(&pass(vec![Event::Text("a".to_owned())])).contains(&"a"));
+    let delete = Event::Key {
+        key: Key::Backspace,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    assert!(texts(&pass(vec![delete])).contains(&"hint"));
+}
+
+#[test]
+fn disabled_and_weak_colors_can_fade_towards_the_background() {
+    let ctx = Context::default();
+    ctx.all_styles_mut(|style| {
+        style.visuals.fade_towards_background = true;
+        style.visuals.widgets.noninteractive.weak_bg_fill = Color32::BLACK;
+    });
+    let shapes = frame(&ctx, vec![], |ui| {
+        ui.disable();
+        ui.disable();
+        ui.label("text");
+        assert_eq!(
+            ui.visuals().weak_text_color(),
+            ui.visuals().gray_out(ui.visuals().text_color())
+        );
+    });
+    let color = shapes.iter().find_map(|shape| match shape {
+        Shape::Text(text) => Some(text.fallback_color),
+        _ => None,
+    });
+    let visuals = &ctx.global_style().visuals;
+    assert_eq!(color, Some(visuals.gray_out(visuals.text_color())));
+}

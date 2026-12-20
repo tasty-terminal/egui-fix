@@ -118,6 +118,11 @@ impl Painter {
         self.fade_to_color != Some(Color32::TRANSPARENT) && !self.ctx.will_discard()
     }
 
+    /// Tasty patch: blend everything painted from now on halfway towards this color.
+    pub(crate) fn set_fade_to_color(&mut self, color: Color32) {
+        self.fade_to_color = Some(color);
+    }
+
     /// If `false`, nothing added to the painter will be visible
     pub fn set_invisible(&mut self) {
         self.fade_to_color = Some(Color32::TRANSPARENT);
