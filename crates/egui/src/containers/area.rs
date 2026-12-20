@@ -533,9 +533,12 @@ impl Area {
 
         let constrain = constrain && !restored_without_size;
 
-        // We should never be interactable during a sizing pass, since then we are shown at a different
-        // size which might interfere with hover state of the hovered widget causing popup feedback loops.
-        state.interactable = interactable && !sizing_pass;
+        // Tasty patch: not part of upstream.
+        // egui 0.31 let a new area take the pointer from its first pass on. Upstream makes it
+        // non-interactable during every sizing pass, so that a click right after a cover or popup
+        // appears goes to what is behind it.
+        // A forced sizing pass ([`Self::sizing_pass`]) is new in egui 0.32 and keeps the upstream rule.
+        state.interactable = interactable && !force_sizing_pass;
 
         // TODO(emilk): if last frame was sizing pass, it should be considered invisible for smoother fade-in
         let visible_last_frame = ctx.memory(|mem| mem.areas().visible_last_frame(&layer_id));
@@ -834,4 +837,33 @@ fn automatic_area_position(ctx: &Context, constrain_rect: Rect, layer_id: LayerI
         }
     }
     best_pos
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Tasty patch: not part of upstream.
+    /// A widget behind an area is covered from the first pass of the area on.
+    #[test]
+    fn a_new_area_covers_what_is_behind_it_right_away() {
+        let ctx = Context::default();
+        let layer_id = LayerId::new(Order::Foreground, Id::unique("cover"));
+        let show = |cover: bool| {
+            ctx.run_pass(Default::default(), |ctx| {
+                if cover {
+                    Area::new(layer_id.id)
+                        .order(layer_id.order)
+                        .fixed_pos(Pos2::ZERO)
+                        .show(ctx, |ui| ui.allocate_space(Vec2::splat(100.0)));
+                }
+            })
+            .textures_delta
+            .clear();
+        };
+        show(false);
+        assert_ne!(ctx.layer_id_at(Pos2::new(50.0, 50.0)), Some(layer_id));
+        show(true);
+        assert_eq!(ctx.layer_id_at(Pos2::new(50.0, 50.0)), Some(layer_id));
+    }
 }
