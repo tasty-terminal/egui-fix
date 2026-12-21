@@ -37,7 +37,6 @@ pub fn paint_text_selection(
     let galley: &mut Galley = Arc::make_mut(galley);
 
     let background_color = visuals.selection.bg_fill;
-    let text_color = visuals.selection.stroke.color;
 
     let [min, max] = cursor_range.sorted_cursors();
     let min = galley.layout_from_cursor(min);
@@ -66,28 +65,9 @@ pub fn paint_text_selection(
         let rect = Rect::from_min_max(pos2(left, 0.0), pos2(right, row.size.y));
         let mesh = &mut row.visuals.mesh;
 
-        if !row.glyphs.is_empty() {
-            // Change color of the selected text:
-            let first_glyph_index = if ri == min.row { min.column.0 } else { 0 };
-            let last_glyph_index = if ri == max.row {
-                max.column.0
-            } else {
-                row.glyphs.len()
-            };
-
-            let first_vertex_index = row
-                .glyphs
-                .get(first_glyph_index)
-                .map_or(row.visuals.glyph_vertex_range.end, |g| g.first_vertex as _);
-            let last_vertex_index = row
-                .glyphs
-                .get(last_glyph_index)
-                .map_or(row.visuals.glyph_vertex_range.end, |g| g.first_vertex as _);
-
-            for vi in first_vertex_index..last_vertex_index {
-                mesh.vertices[vi].color = text_color;
-            }
-        }
+        // Tasty patch: not part of upstream.
+        // The selected text keeps its color, as in egui 0.31. Upstream paints it with the color of
+        // `selection.stroke`, which is also the color of a focused frame.
 
         // Time to insert the selection rectangle into the row mesh.
         // It should be on top (after) of any background in the galley,

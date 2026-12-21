@@ -242,16 +242,6 @@ impl Tooltip<'_> {
         })
     }
 
-    /// Is any widget inside of the [`crate::Ui`] with the id `container` hovered?
-    fn is_child_hovered(ctx: &Context, container: Id) -> bool {
-        ctx.viewport(|vp| {
-            vp.interact_widgets
-                .hovered
-                .iter()
-                .any(|&id| is_descendant_of(&vp.this_pass.widgets, id, container))
-        })
-    }
-
     /// Should we show a tooltip for this response?
     ///
     /// Argument `allow_interactive_tooltip` controls whether mouse can interact with tooltip that
@@ -387,13 +377,10 @@ impl Tooltip<'_> {
 
         // Fast early-outs:
         if response.enabled() {
-            // A container (e.g. `ui.horizontal(…).response`) is not hovered when the pointer
-            // is over one of its children, but we still want to show its tooltip then.
-            // If the child has a tooltip of its own, that tooltip was already shown
-            // (children are added before the container response is available), and wins.
-            let hovered = response.hovered()
-                || (response.container_contains_pointer()
-                    && Self::is_child_hovered(&response.ctx, response.id));
+            // Tasty patch: not part of upstream.
+            // As in egui 0.31, a container (e.g. `ui.horizontal(…).response`) shows no tooltip while
+            // the pointer is over one of its children. Upstream shows it then.
+            let hovered = response.hovered();
 
             if !hovered || !response.ctx.input(|i| i.pointer.has_pointer()) {
                 return false;

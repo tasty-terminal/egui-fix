@@ -282,3 +282,55 @@ fn an_image_is_painted_in_the_given_rectangle() {
         .collect();
     assert_eq!(images, [rect]);
 }
+
+#[test]
+fn selecting_text_keeps_its_color() {
+    let ctx = Context::default();
+    let text_color = Color32::from_rgb(1, 2, 3);
+    let mut text = "abc def".to_owned();
+    let mut colors = Vec::new();
+    for pass in 0..4 {
+        let events = if pass == 2 {
+            vec![key(Key::A, Modifiers::COMMAND)]
+        } else {
+            vec![]
+        };
+        let shapes = frame(&ctx, events, |ui| {
+            ui.visuals_mut().override_text_color = Some(text_color);
+            ui.visuals_mut().selection.stroke.color = Color32::RED;
+            ui.add(TextEdit::singleline(&mut text)).request_focus();
+        });
+        for shape in &shapes {
+            if let Shape::Text(text) = shape {
+                for row in &text.galley.rows {
+                    let visuals = &row.visuals;
+                    let range = visuals.glyph_vertex_range.clone();
+                    let glyphs = &visuals.mesh.vertices[range];
+                    colors.extend(glyphs.iter().map(|vertex| vertex.color));
+                }
+            }
+        }
+    }
+    assert!(!colors.is_empty());
+    assert!(!colors.contains(&Color32::RED), "{colors:?}");
+}
+
+#[test]
+fn a_container_shows_no_tooltip_over_its_child() {
+    let ctx = Context::default();
+    let mut tip = false;
+    let mut child = Rect::NOTHING;
+    for pass in 0..120 {
+        let events = if pass == 1 {
+            vec![Event::PointerMoved(child.center())]
+        } else {
+            vec![]
+        };
+        let shapes = frame(&ctx, events, |ui| {
+            let row = ui.horizontal(|ui| child = ui.button("child").rect);
+            row.response.on_hover_text("row");
+        });
+        tip |= texts(&shapes).contains(&"row");
+    }
+    assert!(!tip);
+}
