@@ -947,7 +947,7 @@ impl ScrollArea {
             // or we will steal input from the widgets we contain.
             let content_response_option = state
                 .interact_rect
-                .map(|rect| ui.interact(rect, id.with("area"), Sense::drag()));
+                .map(|rect| ui.interact(rect, id.with("area"), Sense::DRAG));
 
             // Set the desired mouse cursors.
             if let Some(response) = &content_response_option {

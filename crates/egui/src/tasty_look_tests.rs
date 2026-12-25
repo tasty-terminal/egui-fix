@@ -1,5 +1,5 @@
 //! Tasty patch: not part of upstream.
-//! The layout, look and focus rules of egui 0.31 that Tasty keeps.
+//! The layout, look and focus rules of egui 0.31 that Tasty keeps, and the upstream rules it follows.
 
 use crate::{
     Area, Button, CentralPanel, Checkbox, Color32, Context, Event, Id, Image, Key, Modifiers,
@@ -163,11 +163,13 @@ fn key(key: Key, modifiers: Modifiers) -> Event {
     }
 }
 
+/// Tab goes from one widget to the next and never stops on the background of an area or a scroll area.
 #[test]
-fn an_area_takes_the_focus_by_tab() {
+fn tab_skips_the_background_of_areas_and_scroll_areas() {
     for movable in [false, true] {
         let ctx = Context::default();
-        for events in [vec![], vec![], vec![key(Key::Tab, Modifiers::NONE)], vec![]] {
+        let mut buttons = Vec::new();
+        let mut pass = |events| {
             ctx.run_pass(
                 RawInput {
                     events,
@@ -176,13 +178,35 @@ fn an_area_takes_the_focus_by_tab() {
                 |ctx| {
                     Area::new(Id::unique("area"))
                         .movable(movable)
-                        .show(ctx, |ui| ui.allocate_space(vec2(10.0, 10.0)));
+                        .show(ctx, |ui| {
+                            let first = ui.button("one").id;
+                            let second = ScrollArea::vertical()
+                                .max_height(40.0)
+                                .show(ui, |ui| {
+                                    let second = ui.button("two").id;
+                                    ui.allocate_space(vec2(10.0, 200.0));
+                                    second
+                                })
+                                .inner;
+                            buttons = vec![first, second];
+                        });
                 },
             )
             .textures_delta
             .clear();
+            (ctx.memory(|m| m.focused()), buttons.clone())
+        };
+        pass(vec![]);
+        pass(vec![]);
+        for stop in 0..2 {
+            pass(vec![key(Key::Tab, Modifiers::NONE)]);
+            let (focused, buttons) = pass(vec![]);
+            assert_eq!(
+                focused,
+                Some(buttons[stop]),
+                "movable: {movable}, stop {stop}"
+            );
         }
-        assert!(ctx.memory(|m| m.focused()).is_some(), "movable: {movable}");
     }
 }
 
